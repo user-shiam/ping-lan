@@ -20,7 +20,7 @@ public interface IDeviceActions
     bool TakePendingQuickPing() => false;
     Task HideWindowAsync() => Task.CompletedTask;
     Task QuitAsync() => Task.CompletedTask;
-    Task OpenFileAsync(string path);
+    Task OpenFileAsync(string path, string name);
     Task OpenFolderAsync(string path);
     Task CopyAsync(string text);
 }

@@ -176,7 +176,7 @@
             @if(confirmClear) { <div class="confirmation"><p>Remove delivered and cancelled messages from this device? Downloaded files stay where they are.</p><button class="secondary danger" @onclick="ClearHistory">Clear history</button><button class="secondary" @onclick="() => confirmClear = false">Cancel</button></div> }
             @if(diagnostics is not null) { <pre class="diagnostics">@diagnostics</pre> }
             <button class="primary full" @onclick="SaveSettings">Save changes</button>
-            <p class="about-line">Ping 1.0</p></section></div>
+            <p class="about-line">Ping 1.0.1</p></section></div>
     }
     @if (quick)
     {

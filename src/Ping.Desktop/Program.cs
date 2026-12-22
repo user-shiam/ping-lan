@@ -52,7 +52,7 @@ await app.RunAsync();
 sealed class BrowserDeviceActions : IDeviceActions
 {
     public bool IsNative => false;
-    public Task OpenFileAsync(string path) => Task.CompletedTask;
+    public Task OpenFileAsync(string path, string name) => Task.CompletedTask;
     public Task OpenFolderAsync(string path) => Task.CompletedTask;
     public Task CopyAsync(string text) => Task.CompletedTask;
 }

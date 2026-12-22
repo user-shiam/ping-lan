@@ -41,7 +41,7 @@ public sealed class NativeActions(NativeLifetime lifetime) : IDeviceActions
     }
     public bool CanOpenFolders => OperatingSystem.IsWindows();
     public Task CopyAsync(string text) => Clipboard.Default.SetTextAsync(text);
-    public async Task OpenFileAsync(string path) => await Launcher.Default.OpenAsync(new OpenFileRequest(Path.GetFileName(path), new ReadOnlyFile(path)));
+    public async Task OpenFileAsync(string path, string name) => await Launcher.Default.OpenAsync(new OpenFileRequest(name, new ReadOnlyFile(path)));
     public async Task OpenFolderAsync(string path)
     {
 #if WINDOWS

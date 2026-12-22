@@ -46,6 +46,11 @@ Browser inspection exercised setup, navigation, settings and pairing controls. A
 
 Use the latest `TestResults/results.json` and generated build output as the authoritative local results. Android APK packaging and Windows portable output are provided when their builds complete. No Mac binary can be built or validated from this Windows machine.
 
+## 1.0.1 changes
+
+- Received app files (APK) can be installed from Ping on Android. Ping did not declare the permission that Android's installer requires, so the installer closed without a message. Android still asks before installing.
+- The "Open with" list shows the file's own name, without an internal code in front.
+
 ## 1.0 changes
 
 - Bluetooth as the last fallback. The phone learns the PC's address over the encrypted connection, then dials it when no network works. The PC's messages are collected on the same connection. The same certificate pinning applies, and pairing over Bluetooth is refused.
@@ -54,7 +59,8 @@ Use the latest `TestResults/results.json` and generated build output as the auth
 - Windows: the Bluetooth service starts on a real adapter. Pairing, text and files were driven through the finished app. The setup file passed install, update and uninstall checks.
 - Android emulator: sharing two photos, the Bluetooth offer and permission, and dialling the learned address. No computer could answer there.
 - The APK is signed with a development key, and the setup file is not signed.
-- **Not tested: a real Bluetooth connection between a phone and a PC, a real phone hotspot, a physical phone, and any Mac.**
+- The owner confirmed that Bluetooth works with a real phone.
+- **Not tested: a real phone hotspot and any Mac.**
 
 ## 0.2.4 changes
 
