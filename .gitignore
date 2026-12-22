@@ -1,0 +1,17 @@
+.tools/
+**/bin/
+**/obj/
+artifacts/
+.vs/
+*.user
+*.pfx
+.ping-data/
+TestResults/
+*.keystore
+*.jks
+*.p12
+*.p8
+*.provisionprofile
+*.mobileprovision
+*.binlog
+.DS_Store

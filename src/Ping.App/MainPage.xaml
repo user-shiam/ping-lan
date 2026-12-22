@@ -1,0 +1,3 @@
+<ContentPage xmlns:ui="clr-namespace:Ping.UI;assembly=Ping.UI" x:Class="Ping.App.MainPage" BackgroundColor="#141617">
+  <BlazorWebView x:Name="blazorWebView" HostPage="wwwroot/index.html"><BlazorWebView.RootComponents><RootComponent Selector="#app" ComponentType="{x:Type ui:PingShell}"/></BlazorWebView.RootComponents></BlazorWebView>
+</ContentPage>

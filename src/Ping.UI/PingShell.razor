@@ -1,0 +1,206 @@
+@page "/"
+@implements IAsyncDisposable
+@inject PingEngine Engine
+@inject IJSRuntime JS
+@inject IDeviceActions DeviceActions
+
+<div class="ping-app @state.Settings.Theme @(mobileChat ? "chat-open" : "") @(ShowsChat ? "has-conversation" : "")">
+    @if (fatal is not null)
+    {
+        <div class="fatal"><Icon Name="info" Size="28"/><h1>Ping couldn’t start</h1><p>@fatal</p><p>Your stored data is untouched. Check whether another copy of Ping is already open, then file permissions.</p></div>
+    }
+    else
+    {
+    @* Every picked, pasted or dropped file arrives through this one input, fed by ping.js. *@
+    <InputFile id="file-picker" class="file-input" OnChange="Attach" multiple tabindex="-1" aria-hidden="true"/>
+    <aside class="sidebar">
+        <div class="brand"><Icon Name="logo" Size="22"/><span>Ping</span><span>@if (state.Peers.Count > 0) { <button class="icon-button" title="Send (Ctrl+Shift+Space)" @onclick="OpenQuick"><Icon Name="send" Size="17"/></button> }<button class="icon-button" title="Add a device" @onclick="OpenPairing"><Icon Name="plus" Size="18"/></button></span></div>
+        <div class="search-field"><Icon Name="search" Size="15"/><input id="search" aria-label="Search devices and messages" placeholder="Search" @bind="search" @bind:event="oninput"/>@if (search.Length > 0) { <button class="icon-button" title="Clear search" @onclick='() => search = ""'><Icon Name="close" Size="14"/></button> } else { <kbd>Ctrl K</kbd> }</div>
+        <nav aria-label="Sections">
+            <button class="nav-row @(section == "home" ? "active" : "")" @onclick='() => ChangeSection("home")'><Icon Name="home" Size="17"/>Network</button>
+            <button class="nav-row @(section == "files" ? "active" : "")" @onclick='() => ChangeSection("files")'><Icon Name="folder" Size="17"/>Files<span class="count">@state.Messages.Count(m => m.Kind == MessageKind.File && m.State == DeliveryState.Delivered)</span></button>
+        </nav>
+        <div class="list-label"><span>Devices</span><span>@OnlineCount/@state.Peers.Count online</span></div>
+        <div class="device-list">
+            @foreach (var peer in FilteredPeers)
+            {
+                var last = state.Messages.LastOrDefault(m => m.PeerId == peer.Id);
+                var unread = state.Messages.Count(m => m.Unread && m.PeerId == peer.Id);
+                <button @key="peer.Id" data-send="@peer.Id" class="device-row @(ShowsChat && selected == peer.Id ? "active" : "") @(unread > 0 ? "has-unread" : "")" @onclick="() => Select(peer.Id)"><DeviceTile Platform="@peer.Platform" Online="@Engine.IsOnline(peer.Id)"/><span class="device-copy"><span><strong>@peer.Name</strong><time>@(last is null ? "" : ShortTime(last.Created))</time></span><span><small>@RowSummary(peer, last)</small>@if (unread > 0) { <span class="unread" aria-label="@unread unread">@unread</span> }</span></span></button>
+            }
+            @if (state.Peers.Count > 1 && search.Length == 0)
+            {
+                <button data-send="all" class="device-row @(ShowsChat && selected == "all" ? "active" : "")" @onclick='() => Select("all")'><DeviceTile Platform="group"/><span class="device-copy"><span><strong>All devices</strong></span><span><small>Send one message to every device</small></span></span></button>
+            }
+            @if (state.Peers.Count == 0) { <p class="list-empty">No paired devices.</p> }
+            else if (!FilteredPeers.Any()) { <p class="list-empty">No results for “@search”.</p> }
+        </div>
+        <div class="sidebar-bottom"><button class="local-device" title="Settings" @onclick="OpenSettings"><DeviceTile Platform="@Engine.Platform"/><span><strong>@state.Settings.DeviceName</strong><small class="mono">Port @Engine.Port</small></span></button><button class="icon-button" title="Switch light or dark" @onclick="ToggleTheme"><Icon Name="@(state.Settings.Theme == "light" ? "moon" : "sun")" Size="17"/></button><button class="icon-button" title="Settings" @onclick="OpenSettings"><Icon Name="settings" Size="17"/></button></div>
+    </aside>
+    <main class="main-panel" data-send="@(ShowsChat ? selected : null)">
+        @if (section == "files")
+        {
+            <header class="page-bar"><button class="icon-button mobile-back" title="Back to devices" @onclick="BackToList"><Icon Name="back"/></button><h1>Files</h1><span class="page-note">@FileMessages.Count() verified</span></header>
+            <section class="page">
+            @if (!FileMessages.Any()) { <div class="empty"><Icon Name="folder" Size="28"/><h2>@(search.Length > 0 ? "No matching files" : "No files yet")</h2><p>@(search.Length > 0 ? $"No file name contains “{search}”." : "Files you send or receive are listed here once their checksum is verified.")</p></div> }
+            else
+            {
+                <div class="table files" role="table"><div class="thead" role="row"><span role="columnheader">Name</span><span role="columnheader">Device</span><span role="columnheader">Size</span><span role="columnheader">Date</span><span role="columnheader" class="sr">Actions</span></div>
+                @foreach (var file in FileMessages)
+                {
+                    <div class="trow" role="row" @key="(file.PeerId, file.Outgoing, file.Id)"><span role="cell" class="cell-main">@if (PreviewSource(file) is { } thumb) { <img class="thumb" src="@thumb" alt="" loading="lazy"/> } else { <span class="file-icon">@FileExtension(file.FileName)</span> }<strong title="@file.FileName">@file.FileName</strong></span><span role="cell">@(file.Outgoing ? "To" : "From") @PeerName(file.PeerId)</span><span role="cell" class="mono">@FormatBytes(file.Size)</span><span role="cell" class="mono">@file.Created.ToLocalTime().ToString("dd MMM HH:mm")</span><span role="cell" class="cell-actions"><button class="icon-button" title="@(DeviceActions.IsNative ? "Open file" : "Download")" @onclick="() => OpenFile(file)"><Icon Name="download" Size="17"/></button>@if (DeviceActions.CanOpenFolders) { <button class="icon-button" title="Show in folder" @onclick="() => OpenFolder(file)"><Icon Name="folder" Size="17"/></button> }</span></div>
+                }</div>
+            }
+            </section>
+        }
+        else if (!ShowsChat)
+        {
+            <header class="page-bar"><button class="icon-button mobile-back" title="Back to devices" @onclick="BackToList"><Icon Name="back"/></button><h1>Network</h1><div class="page-actions"><button class="@(state.Peers.Count > 0 ? "secondary" : "primary")" @onclick="OpenPairing"><Icon Name="plus" Size="15"/>Add device</button>@if (state.Peers.Count > 0) { <button class="primary" title="Ctrl+Shift+Space" @onclick="OpenQuick"><Icon Name="send" Size="15"/>Send</button> }</div></header>
+            <section class="page">
+                @if (state.Peers.Count == 0)
+                {
+                    <div class="setup"><h2>Connect your first device</h2><p>Ping sends messages and files directly between your own devices over the local network. Nothing passes through a server.</p><ol><li><strong>Open Ping on both devices</strong><span>They need to be on the same Wi-Fi or LAN.</span></li><li><strong>Create an invitation on one of them</strong><span>It works once and expires after five minutes.</span></li><li><strong>Scan or paste it on the other</strong><span>Each device then remembers the other’s certificate.</span></li></ol><button class="primary" @onclick="OpenPairing">Add device</button></div>
+                }
+                @if (state.Peers.Count > 0 || Engine.Nearby.Count > 0) { <NetworkMap State="state" Pulse="pulse" OnPeer="Select" OnSelf="OpenSettings" OnUnpaired="OpenPairing"/> }
+                @if (state.Peers.Count > 0)
+                {
+                    <div class="table devices" role="table"><div class="thead" role="row"><span role="columnheader">Device</span><span role="columnheader">Status</span><span role="columnheader">Address</span><span role="columnheader">Queued</span><span role="columnheader">Last message</span></div>
+                    @foreach (var peer in state.Peers)
+                    {
+                        var on = Engine.IsOnline(peer.Id); var recent = state.Messages.LastOrDefault(m => m.PeerId == peer.Id);
+                        <button class="trow" role="row" data-send="@peer.Id" @key="peer.Id" @onclick="() => Select(peer.Id)"><span role="cell" class="cell-main"><DeviceTile Platform="@peer.Platform"/><strong>@peer.Name</strong></span><span role="cell"><i class="status @(on ? "online" : "")"></i>@(on ? "Online" : "Offline")</span><span role="cell" class="mono">@peer.Host:@peer.Port</span><span role="cell" class="mono">@Queued(peer.Id)</span><span role="cell" class="mono">@(recent is null ? "None" : ShortTime(recent.Created))</span></button>
+                    }</div>
+                }
+            </section>
+        }
+        else
+        {
+            var online = selected == "all" ? OnlineCount > 0 : Engine.IsOnline(selected!);
+            <header class="page-bar"><button class="icon-button mobile-back" title="Back to devices" @onclick="BackToList"><Icon Name="back"/></button><DeviceTile Platform="@(selected == "all" ? "group" : ActivePeer?.Platform ?? "")"/><div class="chat-title"><h1>@(selected == "all" ? "All devices" : ActivePeer?.Name)</h1><small><i class="status @(online ? "online" : "")"></i>@(selected == "all" ? $"{OnlineCount} of {state.Peers.Count} online" : online ? "Online" : "Offline. Messages will be delivered when it reconnects")</small></div><div class="page-actions"><button class="icon-button @(deviceInfo ? "on" : "")" title="Device details" aria-pressed="@(deviceInfo ? "true" : "false")" @onclick="ToggleDetails"><Icon Name="panel" Size="18"/></button></div></header>
+            <div class="message-list" id="messages">
+                @if (!VisibleMessages.Any()) { <div class="empty"><Icon Name="chat" Size="28"/><h2>@(FiltersChat ? "No matching messages" : "No messages yet")</h2><p>@(FiltersChat ? $"Nothing in this conversation contains “{search}”." : "Type a message, or drop or paste a file.")</p></div> }
+                @{ DateOnly? previousDate = null; ChatMessage? before = null; }
+                @foreach (var message in VisibleMessages)
+                {
+                    var date = DateOnly.FromDateTime(message.Created.LocalDateTime);
+                    var jumbo = message.Kind == MessageKind.Text && message.ReplyTo is null && MessageText.IsJumbo(message.Text);
+                    if (date != previousDate) { <div class="date-divider"><span>@DateLabel(date)</span></div> previousDate = date; before = null; }
+                    var joined = Continues(before, message); before = message;
+                    <article @key="(message.PeerId, message.Outgoing, message.Id)" tabindex="0" class="message-row @(message.Outgoing ? "outgoing" : "incoming") @(joined ? "joined" : "")"><div class="message-group">
+                        @if (selected == "all") { <span class="message-peer">@(message.Outgoing ? "To " : "From ")@PeerName(message.PeerId)</span> }
+                        <div class="bubble @(message.Kind == MessageKind.File ? "file-bubble" : "") @(jumbo ? "jumbo" : "") @(message.Kind == MessageKind.Code ? "code-bubble" : "")">
+                        @if (message.Pinned) { <span class="pinned-label"><Icon Name="pin" Size="13"/>Pinned</span> }
+                        @if (message.ReplyTo is not null) { <div class="reply-preview">@ReplyPreview(message.ReplyTo)</div> }
+                        @if (message.Kind == MessageKind.Code) { <div class="code-block"><div class="code-label"><Icon Name="code" Size="14"/>Code<button class="icon-button" title="Copy code" @onclick="() => Copy(message.Text)"><Icon Name="copy" Size="15"/></button></div><pre><code>@foreach (var line in Lines(message.Text)) {<span class="ln">@line@("\n")</span>}</code></pre></div> }
+                        else if (message.Kind == MessageKind.File)
+                        {
+                            @if (PreviewSource(message) is { } preview) { <button class="image-preview" title="Open image" @onclick="() => OpenFile(message)"><img src="@preview" alt="@message.FileName" loading="lazy"/></button> }
+                            <div class="file-details"><span class="file-icon">@FileExtension(message.FileName)</span><div><strong>@message.FileName</strong><small>@FormatBytes(message.Size)</small></div>@if(message.State == DeliveryState.Delivered) { <button class="icon-button" title="Open or download" @onclick="() => OpenFile(message)"><Icon Name="download" Size="19"/></button>@if (DeviceActions.CanOpenFolders) { <button class="icon-button" title="Show in folder" @onclick="() => OpenFolder(message)"><Icon Name="folder" Size="18"/></button> } }</div>
+                            @if (Engine.Progress.TryGetValue(message.Id, out var transfer)) { <div class="transfer-track" role="progressbar" aria-valuenow="@Percent(transfer)" aria-valuemin="0" aria-valuemax="100"><div style="width:@Percent(transfer)%"></div></div><div class="transfer-info"><span>@Percent(transfer)%, @FormatBytes((long)transfer.BytesPerSecond)/s</span><span>@Remaining(transfer)</span></div> }
+                            @if (message.State != DeliveryState.Delivered) { <div class="transfer-actions"><span>@StateLabel(message)</span>@if(message.Outgoing) { @if (message.State is DeliveryState.Sending or DeliveryState.Pending) { if (Engine.Progress.ContainsKey(message.Id)) { <button title="Pause transfer" @onclick="() => TransferAction(message, DeliveryState.Paused)"><Icon Name="pause" Size="15"/>Pause</button> } } else { <button @onclick="() => TransferAction(message, DeliveryState.Pending)"><Icon Name="play" Size="15"/>@(message.State == DeliveryState.Paused ? "Resume" : "Send again")</button> } @if (message.State != DeliveryState.Cancelled) { <button title="Cancel transfer" @onclick="() => TransferAction(message, DeliveryState.Cancelled)"><Icon Name="close" Size="15"/>Cancel</button> } }</div> }
+                        }
+                        else { <MessageText Text="@message.Text"/> }
+                        <div class="message-meta">@if(message.Outgoing && message.Kind != MessageKind.File && message.State != DeliveryState.Delivered) { <span>@StateLabel(message)</span> }<span>@message.Created.ToLocalTime().ToString("HH:mm")</span>@if(message.Outgoing) { <span title="@(message.Error ?? StateLabel(message))"><Icon Name="@(message.State == DeliveryState.Delivered ? "checks" : "clock")" Size="15"/></span> }</div>
+                        </div><div class="message-actions"><button title="Reply" @onclick="() => Reply(message)"><Icon Name="reply" Size="15"/></button><button title="Forward" @onclick="() => Forward(message)"><Icon Name="arrow" Size="15"/></button>@if (message.Kind != MessageKind.File) { <button title="Copy" @onclick="() => Copy(message.Text)"><Icon Name="copy" Size="15"/></button> }@if (moreFor == message.Id) { <button title="@(message.Pinned ? "Unpin" : "Pin")" @onclick="() => { moreFor = null; return Run(() => Engine.PinAsync(message.Id)); }"><Icon Name="pin" Size="15"/></button><button title="Delete from this device" @onclick="() => Run(() => Engine.DeleteMessageAsync(message.Id))"><Icon Name="trash" Size="15"/></button> } else { <button title="More" @onclick="() => moreFor = message.Id"><Icon Name="more" Size="15"/></button> }</div>
+                    </div></article>
+                }
+            </div>
+            <div class="composer-area">
+                @if(replyTo is not null) { <div class="reply-bar"><Icon Name="reply" Size="16"/><span>Replying to “@ReplyPreview(replyTo)”</span><button class="icon-button" title="Cancel reply" @onclick="() => replyTo = null"><Icon Name="close" Size="15"/></button></div> }
+                <div class="composer"><button class="icon-button" title="Send files" data-pick="@selected"><Icon Name="attach" Size="20"/></button><textarea id="message-input" data-enter-send="@state.Settings.EnterToSend.ToString().ToLowerInvariant()" aria-label="Message" rows="1" placeholder="@($"Message {PeerLabel(selected!)}")" @bind="draft" @bind:event="oninput" @onkeydown="ComposerKey"></textarea><button class="send-button" aria-label="Send message" disabled="@string.IsNullOrWhiteSpace(draft)" @onclick="Send"><Icon Name="send" Size="19"/></button></div>
+            </div>
+        }
+    </main>
+    @if (deviceInfo && ShowsChat)
+    {
+        <aside class="inspector" aria-label="Device details"><header class="page-bar"><h2>Details</h2><button class="icon-button inspector-close" title="Close details" @onclick="() => deviceInfo = false"><Icon Name="close" Size="17"/></button></header><div class="inspector-body">
+            @if (ActivePeer is { } p)
+            {
+                var files = state.Messages.Where(m => m.PeerId == p.Id && m.Kind == MessageKind.File && m.State == DeliveryState.Delivered).ToArray();
+                <dl><dt>Status</dt><dd><i class="status @(Engine.IsOnline(p.Id) ? "online" : "")"></i>@(Engine.IsOnline(p.Id) ? "Online" : "Offline")</dd><dt>Platform</dt><dd>@p.Platform</dd><dt>Address</dt><dd class="mono">@p.Host:@p.Port</dd>@if (p.LastSeen is { } paired) { <dt>Paired</dt><dd class="mono">@paired.ToLocalTime().ToString("dd MMM yyyy")</dd> }<dt>Messages</dt><dd class="mono">@state.Messages.Count(m => m.PeerId == p.Id)</dd><dt>Queued</dt><dd class="mono">@Queued(p.Id)</dd></dl>
+                <section><label class="field-label">Name on this device<input @bind="peerAlias" @bind:event="oninput" maxlength="64"/></label>@if (!string.IsNullOrWhiteSpace(peerAlias) && peerAlias != p.Name) { <button class="secondary full" @onclick="RenamePeer">Save name</button> }</section>
+                @if (files.Length > 0) { <section><h3>Recent files</h3>@foreach (var file in files.TakeLast(4).Reverse()) { <button class="mini-file" @key="(file.Outgoing, file.Id)" @onclick="() => OpenFile(file)"><Icon Name="file" Size="16"/><span>@file.FileName</span><small class="mono">@FormatBytes(file.Size)</small></button> }</section> }
+                <section><h3>Certificate fingerprint</h3><code class="fingerprint">@Grouped(p.Id)</code><button class="secondary full" @onclick="() => Copy(p.Id)"><Icon Name="copy" Size="15"/>Copy fingerprint</button></section>
+                <section>@if (!confirmRevoke) { <button class="secondary danger full" @onclick="() => confirmRevoke = true">Unpair device</button> }
+                else { <div class="confirmation"><p>@p.Name will no longer be able to connect, and queued messages will be cancelled. This conversation is kept.</p><button class="secondary danger" @onclick="() => Revoke(p.Id)">Unpair</button><button class="secondary" @onclick="() => confirmRevoke = false">Cancel</button></div> }</section>
+            }
+            else { <p class="hint">Each device receives its own encrypted copy.</p>@foreach (var member in state.Peers) { <button class="mini-file" @key="member.Id" @onclick="() => Select(member.Id)"><i class="status @(Engine.IsOnline(member.Id) ? "online" : "")"></i><span>@member.Name</span><small>@(Engine.IsOnline(member.Id) ? "Online" : "Offline")</small></button> } }
+        </div></aside>
+    }
+    @if (uploading && toast is null) { <div class="toast preparing" role="status"><Icon Name="file" Size="17"/><span>Preparing files…</span></div> }
+    @if (toast is not null) { <div class="toast @(toastIsError ? "problem" : "")" role="@(toastIsError ? "alert" : "status")" @key="toastVersion"><Icon Name="@(toastIsError ? "info" : "check")" Size="17"/><span>@toast</span><button class="icon-button" title="Dismiss" @onclick="() => toast = null"><Icon Name="close" Size="15"/></button></div> }
+    @if (dialog == "pair")
+    {
+        <div class="modal-overlay" @onclick="CloseDialog"><section class="modal pairing-modal" role="dialog" aria-modal="true" aria-label="Add a device" @onclick:stopPropagation><button class="modal-close icon-button" title="Close" @onclick="CloseDialog"><Icon Name="close"/></button><h2>Add a device</h2><p>Create an invitation here, then use it on the other device. Both must be on the same network.</p><div class="dialog-tabs"><button class="@(pairTab == "invite" ? "active" : "")" @onclick='() => SwitchPairTab("invite")'>Create invitation</button><button class="@(pairTab == "join" ? "active" : "")" @onclick='() => SwitchPairTab("join")'>Use invitation</button></div>
+            @if (pairTab == "invite")
+            {
+                @if (invitationText is not null && InvitationSeconds > 0)
+                {
+                    <div class="qr-container"><img src="@qrData" alt="Pairing invitation QR code" width="176" height="176"/><div><strong class="countdown">@(InvitationSeconds / 60):@((InvitationSeconds % 60).ToString("00"))</strong><small>Scan this with Ping on an Android phone, or copy the invitation to a computer. It works once. Keep it private.</small></div></div><button class="primary full" @onclick="() => Copy(invitationText)"><Icon Name="copy" Size="17"/>Copy invitation</button><details class="advanced"><summary>Show the invitation text</summary><textarea class="invitation-value" readonly rows="3" aria-label="Invitation text">@invitationText</textarea></details><p class="waiting"><i></i>Waiting for the other device…</p>
+                }
+                else
+                {
+                    @if (invitationText is not null) { <p class="notice">That invitation expired. Create a new one.</p> }
+                    <button class="primary full" @onclick="GenerateInvitation">Create invitation</button><details class="advanced"><summary>Other device can’t connect?</summary><label class="field-label">This device’s address on your network<input @bind="inviteHost" placeholder="192.168.1.10" list="local-addresses"/><datalist id="local-addresses">@foreach (var address in PingEngine.LocalAddresses()) { <option value="@address"></option> }</datalist></label><p class="hint">Change this if you use a VPN or more than one network.</p></details>
+                }
+            }
+            else
+            {
+                @if (DeviceActions.CanScanQr) { <button class="primary full scan-button" disabled="@busy" @onclick="ScanInvitation"><Icon Name="camera" Size="18"/>Scan QR code</button> }
+                <label class="field-label">Invitation<textarea @bind="joinText" @bind:event="oninput" placeholder="ping://pair/…" rows="3"></textarea></label>
+                @if (JoinPreview is { } invite) { <p class="notice">This invitation is from <strong>@invite.Name</strong> at @invite.Host. Only continue if that’s your device.</p> }
+                <button class="primary full" disabled="@(busy || JoinPreview is null)" @onclick="Join"><Icon Name="shield" Size="17"/>@(busy ? "Connecting…" : "Pair devices")</button>
+            }
+            @if(error is not null) { <p class="form-error" role="alert">@error</p> }<p class="dialog-security"><Icon Name="lock" Size="14"/>A paired device can send messages and files to this one.</p></section></div>
+    }
+    @if (dialog == "settings")
+    {
+        <div class="modal-overlay" @onclick="CloseDialog"><section class="modal settings-modal" role="dialog" aria-modal="true" aria-label="Settings" @onclick:stopPropagation><button class="modal-close icon-button" title="Close" @onclick="CloseDialog"><Icon Name="close"/></button><h2>Settings</h2><h3>General</h3>
+            <label class="field-label">Device name<input @bind="settingsDraft.DeviceName" maxlength="64"/></label>
+            <label class="field-label">Appearance<select @bind="settingsDraft.Theme"><option value="light">Light</option><option value="dark">Dark</option><option value="system">Match system</option></select></label>
+            <label class="field-label">Save files to<input @bind="settingsDraft.DownloadDirectory"/></label>
+            <label class="switch-row"><span><strong>Local discovery</strong><small>Announce this device’s name, and let paired devices find it if its address changes</small></span><input type="checkbox" @bind="settingsDraft.DiscoveryEnabled"/></label>
+            <h3>Messages</h3><label class="switch-row"><span><strong>Sounds</strong><small>Play a short tone when a message is sent or received</small></span><input type="checkbox" @bind="settingsDraft.Sounds"/></label>
+            <label class="switch-row"><span><strong>Enter to send</strong><small>Use Shift + Enter for a new line</small></span><input type="checkbox" @bind="settingsDraft.EnterToSend"/></label>
+            <label class="switch-row"><span><strong>Show message text in alerts</strong><small>When off, alerts show only the sender</small></span><input type="checkbox" @bind="settingsDraft.NotificationPreviews"/></label>
+            @if (DeviceActions.SupportsBackground)
+            {
+                <h3>Windows</h3><label class="switch-row"><span><strong>Windows notifications</strong><small>Notify when Ping is in the background</small></span><input type="checkbox" @bind="settingsDraft.DesktopNotifications"/></label>
+                <label class="switch-row"><span><strong>Keep running when closed</strong><small>@DeviceActions.BackgroundDescription</small></span><input type="checkbox" @bind="settingsDraft.RunInBackground"/></label>
+                @if (DeviceActions.BackgroundStatus is { } status) { <p class="notice">@status</p> }
+            }
+            @if(error is not null) { <p class="form-error" role="alert">@error</p> }
+            <h3>Maintenance</h3>
+            <div class="settings-actions"><button class="secondary" @onclick="Diagnose"><Icon Name="wifi" Size="16"/>Check network</button><button class="secondary danger" @onclick="() => confirmClear = true"><Icon Name="trash" Size="16"/>Clear history</button>@if (DeviceActions.SupportsBackground) { <button class="secondary" @onclick="DeviceActions.QuitAsync">Quit Ping</button> }</div>
+            @if(confirmClear) { <div class="confirmation"><p>Remove delivered and cancelled messages from this device? Downloaded files stay where they are.</p><button class="secondary danger" @onclick="ClearHistory">Clear history</button><button class="secondary" @onclick="() => confirmClear = false">Cancel</button></div> }
+            @if(diagnostics is not null) { <pre class="diagnostics">@diagnostics</pre> }
+            <button class="primary full" @onclick="SaveSettings">Save changes</button>
+            <p class="about-line">Ping 0.2.2 preview</p></section></div>
+    }
+    @if (quick)
+    {
+        <div class="modal-overlay" @onclick="CloseQuick"><section class="modal quick-modal" role="dialog" aria-modal="true" aria-label="Send" @onclick:stopPropagation><button class="modal-close icon-button" title="Close" @onclick="CloseQuick"><Icon Name="close"/></button><h2>@(forwarding is null ? "Send" : "Forward")</h2>
+            @if (state.Peers.Count == 0) { <p>Pair a device before sending a message.</p><button class="primary full" @onclick="async () => { await CloseQuick(); OpenPairing(); }">Add a device</button> }
+            else
+            {
+                @if (forwarding is { Kind: MessageKind.File } attachment) { <div class="forward-file"><span class="file-icon">@FileExtension(attachment.FileName)</span><span><strong>@attachment.FileName</strong><small>@FormatBytes(attachment.Size)</small></span></div> }
+                else
+                {
+                    <div class="quick-text"><textarea id="quick-input" data-enter-send="@state.Settings.EnterToSend.ToString().ToLowerInvariant()" aria-label="Message" @bind="quickText" @bind:event="oninput" @onkeydown="QuickKey" placeholder="@(pendingFiles.Count > 0 ? "Add a message (optional)" : "Type a message, or drop a file")" rows="3"></textarea>@if (pendingFiles.Count == 0 && forwarding is null) { <button class="icon-button" title="Choose files" data-pick=""><Icon Name="attach" Size="19"/></button> }</div>
+                }
+                @if (pendingFiles.Count > 0) { <div class="forward-file"><span class="file-icon">@(pendingFiles.Count == 1 ? FileExtension(pendingFiles[0].Name) : pendingFiles.Count.ToString())</span><span><strong>@(pendingFiles.Count == 1 ? pendingFiles[0].Name : $"{pendingFiles.Count} files")</strong><small>@FormatBytes(pendingFiles.Sum(f => f.Size))</small></span><button class="icon-button" title="Remove files" @onclick="DropPending"><Icon Name="close" Size="15"/></button></div> }
+                @if(error is not null) { <p class="form-error" role="alert">@error</p> }
+                <h3>Send to</h3>
+                <div class="send-list">@foreach (var id in quickTargets.Where(id => id == "all" || state.Peers.Any(p => p.Id == id)))
+                {
+                    var target = state.Peers.FirstOrDefault(p => p.Id == id);
+                    <button @key="id" class="device-row" disabled="@(!CanQuickSend)" data-autofocus="@(id == quickTargets[0] && forwarding is { Kind: MessageKind.File })" @onclick="() => QuickSend(id)"><DeviceTile Platform="@(target?.Platform ?? "group")" Online="@(target is null ? null : Engine.IsOnline(id))"/><span class="device-copy"><strong>@PeerLabel(id)</strong>@if (target is not null && !Engine.IsOnline(id)) { <small>Offline, sends when it reconnects</small> }</span>@if (id == quickTargets[0] && state.Settings.EnterToSend) { <kbd>Enter</kbd> }</button>
+                }</div>
+            }</section></div>
+    }
+    @if (!state.Settings.Onboarded && loaded)
+    {
+        <div class="modal-overlay"><section class="modal onboarding" role="dialog" aria-modal="true" aria-label="Welcome to Ping"><span class="onboard-logo"><Icon Name="logo" Size="26"/></span><h2>Name this device</h2><p>Other devices will show this name when you pair with them.</p><label class="field-label">Device name<input @bind="onboardName" @bind:event="oninput" maxlength="64" @onkeydown="OnboardKey"/></label><button class="primary full" disabled="@string.IsNullOrWhiteSpace(onboardName)" @onclick="CompleteOnboarding">Continue</button>@if(error is not null) { <p class="form-error" role="alert">@error</p> }<p class="hint">Visible on your local network. You can turn off discovery in Settings.</p></section></div>
+    }
+    }
+</div>

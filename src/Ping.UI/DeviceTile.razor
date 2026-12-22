@@ -1,0 +1,8 @@
+@* A device icon with its connection state. Status is also given in words wherever this appears. *@
+<span class="tile @(Large ? "large" : "")" aria-hidden="true"><Icon Name="@IconFor(Platform)" Size="@(Large ? 24 : 18)"/>@if (Online is { } online) { <i class="status @(online ? "online" : "")"></i> }</span>
+@code {
+    [Parameter] public string Platform { get; set; } = "";
+    [Parameter] public bool? Online { get; set; }
+    [Parameter] public bool Large { get; set; }
+    private static string IconFor(string platform) => platform == "group" ? "devices" : platform.Contains("Android", StringComparison.OrdinalIgnoreCase) ? "phone" : platform.Contains("Windows", StringComparison.OrdinalIgnoreCase) ? "desktop" : "laptop";
+}

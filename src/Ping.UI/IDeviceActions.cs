@@ -1,0 +1,21 @@
+namespace Ping.UI;
+
+public interface IDeviceActions
+{
+    bool IsNative { get; }
+    bool CanOpenFolders => false;
+    /// <summary>A better first name than the network one, which is "localhost" on every Android phone.</summary>
+    string? SuggestedName => null;
+    bool CanScanQr => false;
+    bool SupportsBackground => false;
+    string BackgroundDescription => "";
+    string? BackgroundStatus => null;
+    event Action? QuickPingRequested { add { } remove { } }
+    Task<string?> ScanQrAsync() => Task.FromResult<string?>(null);
+    bool TakePendingQuickPing() => false;
+    Task HideWindowAsync() => Task.CompletedTask;
+    Task QuitAsync() => Task.CompletedTask;
+    Task OpenFileAsync(string path);
+    Task OpenFolderAsync(string path);
+    Task CopyAsync(string text);
+}

@@ -1,0 +1,6 @@
+# Mac scripts must keep Unix line endings, even when committed from Windows.
+* text=auto
+*.sh text eol=lf
+*.plist text eol=lf
+*.png binary
+*.ttf binary

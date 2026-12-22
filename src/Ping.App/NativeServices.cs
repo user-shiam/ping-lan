@@ -1,0 +1,48 @@
+using Ping.Core;
+using Ping.UI;
+namespace Ping.App;
+public sealed class MauiSecrets : ISecretStore
+{
+    public async Task<byte[]?> ReadAsync(string name)
+    {
+        var value = await SecureStorage.Default.GetAsync("ping-" + name);
+        return value is null ? null : Convert.FromBase64String(value);
+    }
+    public Task WriteAsync(string name, byte[] value) => SecureStorage.Default.SetAsync("ping-" + name, Convert.ToBase64String(value));
+}
+public sealed class NativeActions(NativeLifetime lifetime) : IDeviceActions
+{
+    public bool IsNative => true;
+    public string? SuggestedName => OperatingSystem.IsAndroid() ? DeviceInfo.Current.Model : null;
+    public bool CanScanQr => OperatingSystem.IsAndroid();
+    public bool SupportsBackground => lifetime.Supported;
+    public string BackgroundDescription => "Closing the window tucks Ping into the system tray";
+    public string? BackgroundStatus => lifetime.Status;
+    public event Action? QuickPingRequested { add => lifetime.QuickPingRequested += value; remove => lifetime.QuickPingRequested -= value; }
+    public bool TakePendingQuickPing() => lifetime.TakePendingQuickPing();
+    public Task HideWindowAsync() { lifetime.Hide(); return Task.CompletedTask; }
+    public Task QuitAsync() { lifetime.Quit(); return Task.CompletedTask; }
+    public async Task<string?> ScanQrAsync()
+    {
+#if ANDROID
+        if (!await BarcodeScanning.Methods.AskForRequiredPermissionAsync()) throw new InvalidOperationException("Ping needs camera access to scan. You can paste the invitation instead.");
+        var page = new ScanPage();
+        await Application.Current!.Windows[0].Page!.Navigation.PushModalAsync(page);
+        return await page.Result;
+#else
+        return await Task.FromResult<string?>(null);
+#endif
+    }
+    public bool CanOpenFolders => OperatingSystem.IsWindows();
+    public Task CopyAsync(string text) => Clipboard.Default.SetTextAsync(text);
+    public async Task OpenFileAsync(string path) => await Launcher.Default.OpenAsync(new OpenFileRequest(Path.GetFileName(path), new ReadOnlyFile(path)));
+    public async Task OpenFolderAsync(string path)
+    {
+#if WINDOWS
+        var folder = await Windows.Storage.StorageFolder.GetFolderFromPathAsync(path);
+        await Windows.System.Launcher.LaunchFolderAsync(folder);
+#else
+        await Share.Default.RequestAsync(new ShareFileRequest { Title = "Shared with Ping", File = new ShareFile(path) });
+#endif
+    }
+}

@@ -1,0 +1,38 @@
+@using System.Globalization
+@inject PingEngine Engine
+@* Links show real state: solid when connected, dashed when offline, moving while a file is in transit. *@
+<div class="map">
+    <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">@foreach (var node in nodes) { <line @key="node.Id" class="@node.Link" x1="50" y1="45" x2="@N(node.X)" y2="@N(node.Y)" vector-effect="non-scaling-stroke"/> }</svg>
+    @if (Pulse is { } pulse) { foreach (var node in nodes.Where(n => !n.Unpaired && (pulse.PeerId == "all" || n.Id == pulse.PeerId))) { <i @key="(pulse.Id, node.Id)" class="packet @(pulse.Outbound ? "out" : "in")" style="--x:@N(node.X)%;--y:@N(node.Y)%"></i> } }
+    <button class="node self" style="left:50%;top:45%" title="Settings for this device" @onclick="OnSelf"><DeviceTile Platform="@Engine.Platform" Large="true"/><strong>@State.Settings.DeviceName</strong><small>This device</small></button>
+    @foreach (var node in nodes)
+    {
+        <button @key="node.Id" data-send="@(node.Unpaired ? null : node.Id)" class="node @(node.Unpaired ? "unpaired" : "")" style="left:@N(node.X)%;top:@N(node.Y)%" title="@(node.Unpaired ? $"Pair with {node.Name}" : $"Open {node.Name}")" @onclick="() => node.Unpaired ? OnUnpaired.InvokeAsync() : OnPeer.InvokeAsync(node.Id)"><DeviceTile Platform="@node.Platform" Online="@(node.Unpaired ? null : node.Online)" Large="true"/><strong>@node.Name</strong><small>@(node.Unpaired ? "Not paired" : node.Online ? "Online" : "Offline")</small></button>
+    }
+</div>
+@code {
+    public sealed record PulseEvent(long Id, string? PeerId, bool Outbound);
+    private sealed record Node(string Id, string Name, string Platform, bool Online, bool Unpaired, string Link, double X, double Y);
+    [Parameter, EditorRequired] public AppState State { get; set; } = new();
+    [Parameter] public PulseEvent? Pulse { get; set; }
+    [Parameter] public EventCallback OnSelf { get; set; }
+    [Parameter] public EventCallback OnUnpaired { get; set; }
+    [Parameter] public EventCallback<string> OnPeer { get; set; }
+    private List<Node> nodes = [];
+    private static string N(double value) => value.ToString("0.##", CultureInfo.InvariantCulture);
+
+    protected override void OnParametersSet()
+    {
+        var unpaired = Engine.Nearby.Where(n => !State.Peers.Any(p => p.Id == n.Id)).OrderBy(n => n.Id).Take(Math.Max(0, 8 - State.Peers.Count)).ToArray();
+        var peers = State.Peers.Take(8).ToArray();
+        var total = peers.Length + unpaired.Length;
+        nodes = [.. peers.Select((p, i) => { var on = Engine.IsOnline(p.Id); return Place(i, total, p.Id, p.Name, p.Platform, on, false, State.Messages.Any(m => m.PeerId == p.Id && Engine.Progress.ContainsKey(m.Id)) ? "busy" : on ? "online" : "offline"); }),
+                 .. unpaired.Select((n, i) => Place(peers.Length + i, total, n.Id, n.Name, n.Platform, false, true, "unpaired"))];
+    }
+    private static Node Place(int index, int total, string id, string name, string platform, bool online, bool unpaired, string link)
+    {
+        // Start at the right for one or two devices, which reads as a link between machines.
+        var angle = ((total <= 2 ? 0 : -30) + 360d * index / Math.Max(1, total)) * Math.PI / 180;
+        return new(id, name, platform, online, unpaired, link, 50 + 37 * Math.Cos(angle), 45 + 33 * Math.Sin(angle));
+    }
+}

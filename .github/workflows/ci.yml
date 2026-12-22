@@ -1,0 +1,33 @@
+name: Build and verify Ping
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  core:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - run: dotnet build Ping.slnx --configuration Release
+      - run: dotnet run --project tests/Ping.Tests --configuration Release --no-build
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-results
+          path: TestResults/
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - run: dotnet workload install maui-windows
+      - run: ./scripts/Publish-Ping.ps1 -Platform Windows
+        shell: pwsh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ping-windows-preview
+          path: artifacts/Ping-win-x64/

@@ -1,0 +1,583 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.Json;
+
+namespace Ping.Core;
+
+public sealed class PingEngine : IAsyncDisposable
+{
+    private readonly EngineOptions options;
+    private readonly ISecretStore secrets;
+    private readonly EncryptedStateStore store;
+    private readonly SemaphoreSlim mutations = new(1);
+    private readonly SemaphoreSlim initialization = new(1);
+    private readonly SemaphoreSlim connections = new(8);
+    private readonly object stateLock = new();
+    private readonly object invitationLock = new();
+    private readonly CancellationTokenSource lifetime = new();
+    private readonly ConcurrentDictionary<string, CancellationTokenSource> sends = new();
+    private readonly ConcurrentDictionary<string, DateTimeOffset> online = new();
+    private readonly ConcurrentDictionary<string, NearbyDevice> nearby = new();
+    private readonly ConcurrentDictionary<string, TransferProgress> progress = new();
+    private readonly ConcurrentDictionary<string, byte> receiving = new();
+    private readonly ConcurrentDictionary<int, Task> handlers = new();
+    private AppState state = new();
+    private X509Certificate2? certificate;
+    private TcpListener? listener;
+    private Task? acceptLoop, queueLoop, discoveryLoop;
+    private PairingInvitation? invitation;
+    private bool started;
+    private int disposed;
+    private int handlerId;
+
+    public PingEngine(EngineOptions options, ISecretStore? secrets = null)
+    {
+        this.options = options;
+        this.secrets = secrets ?? new PlatformSecretStore(options.DataDirectory);
+        store = new EncryptedStateStore(options.DataDirectory, this.secrets);
+    }
+
+    public event Action? Changed;
+    public event Action<ChatMessage>? MessageReceived;
+    internal event Action<Exception>? DiagnosticError;
+    public string DeviceId => certificate is null ? "" : Identity.Fingerprint(certificate);
+    public string Platform => OperatingSystem.IsAndroid() ? "Android" : OperatingSystem.IsMacCatalyst() || OperatingSystem.IsMacOS() ? "macOS" : OperatingSystem.IsWindows() ? "Windows" : "Linux";
+    public int Port => listener is null ? options.Port : ((IPEndPoint)listener.LocalEndpoint).Port;
+    public string? NetworkError { get; private set; }
+    public IReadOnlyCollection<NearbyDevice> Nearby => nearby.Values.Where(x => x.Seen > DateTimeOffset.UtcNow.AddSeconds(-20)).ToArray();
+    public IReadOnlyDictionary<string, TransferProgress> Progress => progress;
+    public bool IsOnline(string id) => online.TryGetValue(id, out var seen) && seen > DateTimeOffset.UtcNow.AddSeconds(-20);
+    public AppState Snapshot { get { lock (stateLock) return Clone(state); } }
+    private static AppState Clone(AppState value) => JsonSerializer.Deserialize<AppState>(JsonSerializer.SerializeToUtf8Bytes(value, EncryptedStateStore.Json), EncryptedStateStore.Json)!;
+    private Peer? FindPeer(string id) { lock (stateLock) return state.Peers.FirstOrDefault(x => x.Id == id) is { } p ? p with { } : null; }
+    private void Notify() { Changed?.Invoke(); }
+
+    public async Task StartAsync()
+    {
+        await initialization.WaitAsync();
+        try
+        {
+            if (started) return;
+            state = await store.LoadAsync();
+            if (string.IsNullOrEmpty(state.Settings.DownloadDirectory)) state.Settings.DownloadDirectory = Path.Combine(options.DataDirectory, "Downloads");
+            Directory.CreateDirectory(state.Settings.DownloadDirectory);
+            Directory.CreateDirectory(Path.Combine(options.DataDirectory, "Outbox"));
+            certificate = await Identity.LoadAsync(secrets);
+            foreach (var m in state.Messages.Where(m => m.Outgoing && m.State == DeliveryState.Sending)) m.State = DeliveryState.Pending;
+            await store.SaveAsync(state);
+            listener = new TcpListener(options.ListenAddress is null ? IPAddress.Any : IPAddress.Parse(options.ListenAddress), options.Port);
+            listener.Start();
+            started = true;
+            acceptLoop = AcceptAsync(lifetime.Token);
+            queueLoop = ProcessQueueAsync(lifetime.Token);
+            if (options.Discovery) discoveryLoop = DiscoverAsync(lifetime.Token);
+            Notify();
+        }
+        finally { initialization.Release(); }
+    }
+
+    private async Task MutateAsync(Action<AppState> change)
+    {
+        await mutations.WaitAsync();
+        try
+        {
+            AppState copy;
+            lock (stateLock) copy = Clone(state);
+            change(copy);
+            await store.SaveAsync(copy);
+            lock (stateLock) state = copy;
+        }
+        finally { mutations.Release(); }
+        Notify();
+    }
+
+    public async Task UpdateSettingsAsync(PingSettings settings)
+    {
+        if (string.IsNullOrWhiteSpace(settings.DeviceName) || settings.DeviceName.Length > 64) throw new ArgumentException("Use a device name between 1 and 64 characters.");
+        var path = Path.GetFullPath(settings.DownloadDirectory);
+        Directory.CreateDirectory(path);
+        await MutateAsync(s => s.Settings = settings with { DeviceName = settings.DeviceName.Trim(), DownloadDirectory = path });
+    }
+
+    public string CreateInvitation(string? host = null)
+    {
+        if (!started) throw new InvalidOperationException("Ping has not started.");
+        host ??= LocalAddresses().FirstOrDefault() ?? "127.0.0.1";
+        if (host.Length > 253 || Uri.CheckHostName(host) == UriHostNameType.Unknown) throw new ArgumentException("Enter a valid local IP or hostname.");
+        lock (invitationLock)
+        {
+            invitation = new PairingInvitation(1, host, Port, DeviceId, Convert.ToHexString(RandomNumberGenerator.GetBytes(32)), Snapshot.Settings.DeviceName, DateTimeOffset.UtcNow.AddMinutes(5));
+            return "ping://pair/" + Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(invitation, EncryptedStateStore.Json)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        }
+    }
+
+    public static PairingInvitation ParseInvitation(string text)
+    {
+        const string prefix = "ping://pair/";
+        if (!text.Trim().StartsWith(prefix, StringComparison.Ordinal) || text.Length > 4096) throw new ArgumentException("Paste a complete Ping pairing invitation.");
+        var data = text.Trim()[prefix.Length..].Replace('-', '+').Replace('_', '/');
+        data = data.PadRight((data.Length + 3) / 4 * 4, '=');
+        PairingInvitation pair;
+        try { pair = JsonSerializer.Deserialize<PairingInvitation>(Convert.FromBase64String(data), EncryptedStateStore.Json) ?? throw new FormatException(); }
+        catch (Exception ex) when (ex is FormatException or JsonException) { throw new ArgumentException("This pairing invitation is invalid."); }
+        if (pair.Version != 1 || pair.Expires < DateTimeOffset.UtcNow || pair.Expires > DateTimeOffset.UtcNow.AddMinutes(6)) throw new ArgumentException("This invitation has expired or uses an unsupported version.");
+        if (pair.Port is < 1 or > 65535 || pair.Fingerprint.Length != 64 || pair.Token.Length != 64 || Uri.CheckHostName(pair.Host) == UriHostNameType.Unknown) throw new ArgumentException("This invitation is invalid.");
+        return pair;
+    }
+
+    public async Task PairAsync(string text, CancellationToken ct = default)
+    {
+        var pair = ParseInvitation(text);
+        if (pair.Fingerprint == DeviceId) throw new InvalidOperationException("This invitation belongs to this device. Paste it on your other device.");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct, lifetime.Token); timeout.CancelAfter(TimeSpan.FromSeconds(15));
+        var peer = new Peer { Id = pair.Fingerprint, Host = pair.Host, Port = pair.Port, Name = pair.Name };
+        using var client = await ConnectAsync(peer, timeout.Token);
+        await using var tls = await ClientTlsAsync(client, peer.Id, timeout.Token);
+        await Wire.WriteAsync(tls, new Packet { Type = "Pair", Token = pair.Token, Name = Snapshot.Settings.DeviceName, Platform = Platform, Port = Port }, timeout.Token);
+        var response = await Wire.ReadAsync(tls, timeout.Token);
+        EnsureAck(response);
+        peer.Name = response.Name ?? pair.Name; peer.Platform = response.Platform ?? "Device"; peer.LastSeen = DateTimeOffset.UtcNow;
+        await MutateAsync(s => { s.Peers.RemoveAll(p => p.Id == peer.Id); s.Peers.Add(peer); });
+        online[peer.Id] = DateTimeOffset.UtcNow;
+        Notify();
+    }
+
+    public async Task RevokeAsync(string id)
+    {
+        foreach (var message in Snapshot.Messages.Where(m => m.PeerId == id)) if (sends.TryGetValue(message.Id, out var cancel)) cancel.Cancel();
+        await MutateAsync(s => { s.Peers.RemoveAll(p => p.Id == id); foreach (var m in s.Messages.Where(m => m.PeerId == id && m.Outgoing && m.State is DeliveryState.Pending or DeliveryState.Sending or DeliveryState.Paused or DeliveryState.Failed)) m.State = DeliveryState.Cancelled; });
+        online.TryRemove(id, out _);
+    }
+
+    public Task RenamePeerAsync(string id, string name)
+    {
+        name = name.Trim();
+        if (name.Length is < 1 or > 64) throw new ArgumentException("Use a device name between 1 and 64 characters.");
+        return MutateAsync(s => s.Peers.Single(p => p.Id == id).Name = name);
+    }
+
+    public async Task SendTextAsync(IEnumerable<string> destinations, string text, MessageKind kind = MessageKind.Text, string? replyTo = null)
+    {
+        // Leading whitespace is meaningful in code, so only blank edges are removed there.
+        text = kind == MessageKind.Code ? text.Trim('\r', '\n').TrimEnd() : text.Trim();
+        if (string.IsNullOrWhiteSpace(text)) return;
+        if (Encoding.UTF8.GetByteCount(text) > 256 * 1024) throw new ArgumentException("Keep a text message below 256 KiB. Share larger content as a file.");
+        var ids = destinations.Distinct().ToArray();
+        if (ids.Length == 0) throw new InvalidOperationException("Pair a device first.");
+        await MutateAsync(s =>
+        {
+            if (ids.Any(id => !s.Peers.Any(p => p.Id == id))) throw new InvalidOperationException("Device is no longer paired.");
+            foreach (var id in ids) s.Messages.Add(new ChatMessage { PeerId = id, Text = text, Kind = kind, Outgoing = true, ReplyTo = replyTo });
+        });
+    }
+
+    public async Task QueueFileAsync(IEnumerable<string> destinations, string name, Stream content, CancellationToken ct = default, bool startPaused = false)
+    {
+        ValidateFileName(name);
+        var ids = destinations.Distinct().ToArray();
+        if (ids.Length == 0 || ids.Any(id => FindPeer(id) is null)) throw new InvalidOperationException("Choose a paired device first.");
+        var spool = Path.Combine(options.DataDirectory, "Outbox", Guid.NewGuid().ToString("N"));
+        try
+        {
+            await using (var file = new FileStream(spool, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, true)) await content.CopyToAsync(file, ct);
+            await using var input = File.OpenRead(spool);
+            var hash = Convert.ToHexString(await SHA256.HashDataAsync(input, ct));
+            await MutateAsync(s =>
+            {
+                if (ids.Any(id => !s.Peers.Any(p => p.Id == id))) throw new InvalidOperationException("Device is no longer paired.");
+                foreach (var id in ids) s.Messages.Add(new ChatMessage { PeerId = id, Outgoing = true, Kind = MessageKind.File, FileName = name, LocalPath = spool, Size = input.Length, Sha256 = hash, Text = name, State = startPaused ? DeliveryState.Paused : DeliveryState.Pending });
+            });
+        }
+        catch { File.Delete(spool); throw; }
+    }
+
+    public async Task SetTransferStateAsync(string id, DeliveryState status)
+    {
+        if (status is not (DeliveryState.Pending or DeliveryState.Paused or DeliveryState.Cancelled)) throw new ArgumentException("Invalid transfer state.");
+        await MutateAsync(s =>
+        {
+            var m = s.Messages.Single(x => x.Id == id && x.Outgoing);
+            if (m.State == DeliveryState.Delivered) return;
+            m.State = status; m.Error = null;
+        });
+        if (status is DeliveryState.Paused or DeliveryState.Cancelled && sends.TryGetValue(id, out var cancel)) cancel.Cancel();
+    }
+
+    public Task PinAsync(string id) => MutateAsync(s => { var m = s.Messages.Single(x => x.Id == id); m.Pinned = !m.Pinned; });
+    /// <summary>Clears unread markers for one device, or for every device when <paramref name="peerId"/> is null.</summary>
+    public Task MarkReadAsync(string? peerId = null)
+    {
+        lock (stateLock) if (!state.Messages.Any(m => m.Unread && (peerId is null || m.PeerId == peerId))) return Task.CompletedTask;
+        return MutateAsync(s => { foreach (var m in s.Messages.Where(m => m.Unread && (peerId is null || m.PeerId == peerId))) m.Unread = false; });
+    }
+    public Task DeleteMessageAsync(string id)
+    {
+        if (sends.TryGetValue(id, out var cancel)) cancel.Cancel();
+        return MutateAsync(s => s.Messages.RemoveAll(x => x.Id == id));
+    }
+    public Task ClearHistoryAsync() => MutateAsync(s => s.Messages.RemoveAll(m => m.State is DeliveryState.Delivered or DeliveryState.Cancelled));
+
+    private async Task AcceptAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            TcpClient client;
+            try { client = await listener!.AcceptTcpClientAsync(ct); }
+            catch (OperationCanceledException) { break; }
+            catch (SocketException)
+            {
+                // A network change must not leave this device unreachable until Ping is restarted.
+                try { await Task.Delay(500, ct); } catch (OperationCanceledException) { break; }
+                continue;
+            }
+            if (!await connections.WaitAsync(0, ct)) { client.Dispose(); continue; }
+            var id = Interlocked.Increment(ref handlerId);
+            var task = HandleClientAsync(client, ct);
+            handlers[id] = task;
+            _ = task.ContinueWith(_ => { handlers.TryRemove(id, out var ignored); connections.Release(); }, TaskScheduler.Default);
+        }
+    }
+
+    private async Task HandleClientAsync(TcpClient client, CancellationToken ct)
+    {
+        using (client)
+        using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        {
+            timeout.CancelAfter(TimeSpan.FromSeconds(20));
+            string? remoteId = null;
+            await using var tls = new SslStream(client.GetStream(), false, (_, cert, _, _) =>
+            {
+                if (cert is null) return false;
+                remoteId = Identity.Fingerprint(cert);
+                return true; // Authorization is enforced below before any content is accepted.
+            });
+            try
+            {
+                await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = certificate, ClientCertificateRequired = true, AllowTlsResume = false, EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13, CertificateRevocationCheckMode = X509RevocationMode.NoCheck }, timeout.Token);
+                if (tls.RemoteCertificate is { } remoteCertificate) remoteId = Identity.Fingerprint(remoteCertificate);
+                if (remoteId is null) return;
+                var packet = await Wire.ReadAsync(tls, timeout.Token);
+                if (packet.Type == "Pair")
+                {
+                    lock (invitationLock)
+                    {
+                        if (invitation is null || invitation.Expires < DateTimeOffset.UtcNow || packet.Token is null || !CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(invitation.Token), Encoding.UTF8.GetBytes(packet.Token))) throw new AuthenticationException("Invitation is invalid or expired.");
+                        if (packet.Port is < 1 or > 65535 || string.IsNullOrWhiteSpace(packet.Name) || packet.Name.Length > 64) throw new InvalidDataException("Invalid device details.");
+                        invitation = null;
+                    }
+                    var peer = new Peer { Id = remoteId, Name = packet.Name!, Platform = (packet.Platform ?? "Device")[..Math.Min(packet.Platform?.Length ?? 6, 32)], Host = ((IPEndPoint)client.Client.RemoteEndPoint!).Address.ToString(), Port = packet.Port, LastSeen = DateTimeOffset.UtcNow };
+                    await MutateAsync(s => { s.Peers.RemoveAll(p => p.Id == peer.Id); s.Peers.Add(peer); });
+                    online[remoteId] = DateTimeOffset.UtcNow;
+                    await Wire.WriteAsync(tls, new Packet { Type = "Ack", Name = Snapshot.Settings.DeviceName, Platform = Platform }, timeout.Token);
+                    return;
+                }
+                if (FindPeer(remoteId) is null) throw new AuthenticationException("This device is not paired.");
+                online[remoteId] = DateTimeOffset.UtcNow;
+                switch (packet.Type)
+                {
+                    case "Hello":
+                        await Wire.WriteAsync(tls, new Packet { Type = "Ack", Name = Snapshot.Settings.DeviceName }, timeout.Token);
+                        break;
+                    case "Text":
+                        if (packet.Message is not { } m || m.Kind is not (MessageKind.Text or MessageKind.Code) || m.Text is null || Encoding.UTF8.GetByteCount(m.Text) > 262144) throw new InvalidDataException("Invalid message.");
+                        ValidateMessageId(m.Id);
+                        var received = new ChatMessage { Id = m.Id, PeerId = remoteId, Outgoing = false, Kind = m.Kind, Text = m.Text, Created = DateTimeOffset.UtcNow, State = DeliveryState.Delivered, ReplyTo = m.ReplyTo, Unread = true };
+                        var added = false;
+                        await MutateAsync(s => { if (!s.Peers.Any(p => p.Id == remoteId)) throw new AuthenticationException(); var key = remoteId + ":" + received.Id; if (!s.ReceivedIds.Contains(key) && !s.Messages.Any(x => x.Id == received.Id && x.PeerId == remoteId)) { s.Messages.Add(received); added = true; } s.ReceivedIds.Add(key); });
+                        await Wire.WriteAsync(tls, new Packet { Type = "Ack" }, timeout.Token);
+                        if (added) MessageReceived?.Invoke(received);
+                        break;
+                    case "File":
+                        await ReceiveFileAsync(tls, packet.Message ?? throw new InvalidDataException("Missing file details."), remoteId, timeout);
+                        break;
+                    default: throw new InvalidDataException("Unsupported operation.");
+                }
+                Notify();
+            }
+            catch (Exception ex) when (ex is IOException or SocketException or AuthenticationException or OperationCanceledException or InvalidDataException or CryptographicException or JsonException or UnauthorizedAccessException or ArgumentException)
+            {
+                // Never echo raw internal errors, file paths, tokens, or content to a peer.
+                NetworkError = "Incoming connection: " + ex.GetType().Name + ". Check pairing, connectivity and device clocks.";
+                DiagnosticError?.Invoke(ex);
+            }
+        }
+    }
+
+    private async Task ReceiveFileAsync(SslStream tls, ChatMessage offered, string peerId, CancellationTokenSource timeout)
+    {
+        ValidateMessageId(offered.Id); ValidateFileName(offered.FileName ?? "");
+        if (offered.Size < 0 || offered.Sha256?.Length != 64 || !offered.Sha256.All(Uri.IsHexDigit)) throw new InvalidDataException("Invalid file metadata.");
+        var receiveKey = peerId + offered.Id;
+        if (!receiving.TryAdd(receiveKey, 0)) throw new IOException("Transfer already active.");
+        try
+        {
+            var existing = Snapshot.Messages.FirstOrDefault(m => m.Id == offered.Id && m.PeerId == peerId && !m.Outgoing);
+            if (existing is { State: DeliveryState.Delivered } || Snapshot.ReceivedIds.Contains(peerId + ":" + offered.Id))
+            {
+                await Wire.WriteAsync(tls, new Packet { Type = "Complete", Offset = offered.Size }, timeout.Token); return;
+            }
+            if (existing is not null && (existing.Size != offered.Size || existing.Sha256 != offered.Sha256 || existing.FileName != offered.FileName)) throw new InvalidDataException("Transfer metadata changed.");
+            var destination = Path.Combine(Snapshot.Settings.DownloadDirectory, peerId);
+            Directory.CreateDirectory(destination);
+            var filePath = existing?.LocalPath ?? Path.Combine(destination, offered.Id + "-" + offered.FileName);
+            var partial = filePath + ".ping-part";
+            var message = existing ?? new ChatMessage { Id = offered.Id, PeerId = peerId, Kind = MessageKind.File, FileName = offered.FileName, LocalPath = filePath, Text = offered.FileName!, Size = offered.Size, Sha256 = offered.Sha256, State = DeliveryState.Sending, Unread = true };
+            await MutateAsync(s => { if (!s.Peers.Any(p => p.Id == peerId)) throw new AuthenticationException(); if (existing is null) s.Messages.Add(message); else s.Messages.Single(m => m.Id == message.Id && m.PeerId == peerId).State = DeliveryState.Sending; });
+            long offset;
+            await using (var file = new FileStream(partial, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None, 65536, true))
+            {
+                offset = file.Length;
+                if (offset > offered.Size) { file.SetLength(0); offset = 0; }
+                file.Position = offset;
+                await Wire.WriteAsync(tls, new Packet { Type = "Ready", Offset = offset }, timeout.Token);
+                var buffer = new byte[65536]; var watch = Stopwatch.StartNew(); var start = offset;
+                while (offset < offered.Size)
+                {
+                    if (FindPeer(peerId) is null) throw new AuthenticationException("Device revoked.");
+                    timeout.CancelAfter(TimeSpan.FromSeconds(60));
+                    var read = await tls.ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, offered.Size - offset)), timeout.Token);
+                    if (read == 0) throw new EndOfStreamException();
+                    await file.WriteAsync(buffer.AsMemory(0, read), timeout.Token); offset += read;
+                    Report(message.Id, offset, offered.Size, (offset - start) / Math.Max(.01, watch.Elapsed.TotalSeconds));
+                }
+                await file.FlushAsync(timeout.Token);
+            }
+            await using (var check = File.OpenRead(partial))
+            {
+                var hash = Convert.ToHexString(await SHA256.HashDataAsync(check, timeout.Token));
+                if (!string.Equals(hash, offered.Sha256, StringComparison.OrdinalIgnoreCase)) { check.Close(); File.Delete(partial); throw new InvalidDataException("File integrity verification failed."); }
+            }
+            if (FindPeer(peerId) is null) throw new AuthenticationException("Device revoked.");
+            File.Move(partial, filePath, true);
+            await MutateAsync(s => { s.Messages.Single(m => m.Id == message.Id && m.PeerId == peerId && !m.Outgoing).State = DeliveryState.Delivered; s.ReceivedIds.Add(peerId + ":" + message.Id); });
+            await Wire.WriteAsync(tls, new Packet { Type = "Ack" }, timeout.Token);
+            MessageReceived?.Invoke(message with { State = DeliveryState.Delivered });
+        }
+        finally
+        {
+            receiving.TryRemove(receiveKey, out _); progress.TryRemove(offered.Id, out _);
+            await MutateAsync(s => { var m = s.Messages.FirstOrDefault(x => x.Id == offered.Id && x.PeerId == peerId && !x.Outgoing); if (m is { State: DeliveryState.Sending }) m.State = DeliveryState.Paused; });
+        }
+    }
+
+    private readonly ConcurrentDictionary<string, DateTimeOffset> retries = new();
+    private async Task ProcessQueueAsync(CancellationToken ct)
+    {
+        var heartbeat = DateTimeOffset.MinValue;
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                var snapshot = Snapshot;
+                foreach (var message in snapshot.Messages.Where(m => m.Outgoing && m.State is DeliveryState.Pending or DeliveryState.Failed))
+                {
+                    if (retries.TryGetValue(message.Id, out var next) && next > DateTimeOffset.UtcNow) continue;
+                    if (FindPeer(message.PeerId) is null || sends.ContainsKey(message.Id)) continue;
+                    // Bound concurrent transfers; text for another device can still proceed.
+                    if (sends.Count >= 2) break;
+                    var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    if (sends.TryAdd(message.Id, cancel)) _ = SendQueuedAsync(message, cancel);
+                    else cancel.Dispose();
+                }
+                if (heartbeat < DateTimeOffset.UtcNow.AddSeconds(-8))
+                {
+                    heartbeat = DateTimeOffset.UtcNow;
+                    await Task.WhenAll(snapshot.Peers.Select(p => RefreshPeerAsync(p, ct)));
+                    Notify();
+                }
+                await Task.Delay(500, ct);
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private async Task SendQueuedAsync(ChatMessage message, CancellationTokenSource cancel)
+    {
+        try
+        {
+            await MutateAsync(s => { var m = s.Messages.FirstOrDefault(x => x.Id == message.Id); if (m is null || m.State is not (DeliveryState.Pending or DeliveryState.Failed)) throw new OperationCanceledException(); m.State = DeliveryState.Sending; m.Error = null; });
+            var peer = FindPeer(message.PeerId) ?? throw new AuthenticationException("Device was removed.");
+            cancel.CancelAfter(TimeSpan.FromSeconds(20));
+            using var client = await ConnectAsync(peer, cancel.Token);
+            await using var tls = await ClientTlsAsync(client, peer.Id, cancel.Token);
+            var wireMessage = message with { LocalPath = null, Error = null, PeerId = "", Pinned = false };
+            await Wire.WriteAsync(tls, new Packet { Type = message.Kind == MessageKind.File ? "File" : "Text", Message = wireMessage }, cancel.Token);
+            var response = await Wire.ReadAsync(tls, cancel.Token);
+            if (message.Kind == MessageKind.File && response.Type != "Complete")
+            {
+                if (response.Type != "Ready" || response.Offset < 0 || response.Offset > message.Size) throw new InvalidDataException("Invalid resume offset.");
+                await using var file = new FileStream(message.LocalPath!, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, true);
+                file.Position = response.Offset;
+                var buffer = new byte[65536]; var sent = response.Offset; var start = sent; var watch = Stopwatch.StartNew();
+                int read;
+                while ((read = await file.ReadAsync(buffer, cancel.Token)) > 0)
+                {
+                    cancel.CancelAfter(TimeSpan.FromSeconds(60));
+                    await tls.WriteAsync(buffer.AsMemory(0, read), cancel.Token); sent += read;
+                    Report(message.Id, sent, message.Size, (sent - start) / Math.Max(.01, watch.Elapsed.TotalSeconds));
+                }
+                await tls.FlushAsync(cancel.Token);
+                response = await Wire.ReadAsync(tls, cancel.Token);
+            }
+            if (response.Type != "Complete") EnsureAck(response);
+            await MutateAsync(s => { var m = s.Messages.FirstOrDefault(x => x.Id == message.Id); if (m is not null && m.State == DeliveryState.Sending) { m.State = DeliveryState.Delivered; m.Error = null; } });
+            online[peer.Id] = DateTimeOffset.UtcNow;
+        }
+        catch (Exception ex) when (ex is IOException or SocketException or AuthenticationException or OperationCanceledException or InvalidDataException or UnauthorizedAccessException)
+        {
+            DiagnosticError?.Invoke(ex);
+            retries[message.Id] = DateTimeOffset.UtcNow.AddSeconds(5);
+            await MutateAsync(s => { var m = s.Messages.FirstOrDefault(x => x.Id == message.Id); if (m is not null && m.State == DeliveryState.Sending) { m.State = DeliveryState.Pending; m.Error = "Waiting for device. Ping will retry automatically."; } });
+        }
+        finally { sends.TryRemove(message.Id, out _); progress.TryRemove(message.Id, out _); cancel.Dispose(); Notify(); }
+    }
+
+    private async Task<bool> ProbeAsync(Peer peer, CancellationToken ct)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct); timeout.CancelAfter(TimeSpan.FromSeconds(3));
+        try
+        {
+            using var client = await ConnectAsync(peer, timeout.Token);
+            await using var tls = await ClientTlsAsync(client, peer.Id, timeout.Token);
+            await Wire.WriteAsync(tls, new Packet { Type = "Hello" }, timeout.Token);
+            EnsureAck(await Wire.ReadAsync(tls, timeout.Token));
+            online[peer.Id] = DateTimeOffset.UtcNow;
+            return true;
+        }
+        catch (Exception ex) when (ex is SocketException or IOException or AuthenticationException or OperationCanceledException) { return false; }
+    }
+    /// <summary>
+    /// Checks the saved address first. If that fails and discovery has seen the same identity elsewhere, tries there.
+    /// The hint is untrusted: the new address is saved only after the pinned certificate completes a TLS handshake.
+    /// </summary>
+    private async Task RefreshPeerAsync(Peer peer, CancellationToken ct)
+    {
+        if (await ProbeAsync(peer, ct)) return;
+        if (!nearby.TryGetValue(peer.Id, out var hint) || (hint.Host == peer.Host && hint.Port == peer.Port)) return;
+        if (!await ProbeAsync(peer with { Host = hint.Host, Port = hint.Port }, ct)) return;
+        await MutateAsync(s => { if (s.Peers.FirstOrDefault(p => p.Id == peer.Id) is { } saved) { saved.Host = hint.Host; saved.Port = hint.Port; } });
+        foreach (var message in Snapshot.Messages.Where(m => m.PeerId == peer.Id)) retries.TryRemove(message.Id, out _);
+    }
+    internal void AddNearbyHint(NearbyDevice device) => nearby[device.Id] = device;
+    public async Task<string> DiagnoseAsync()
+    {
+        var peers = Snapshot.Peers;
+        await Task.WhenAll(peers.Select(p => RefreshPeerAsync(p, lifetime.Token)));
+        return $"Listener: TCP {Port}\nLocal addresses: {string.Join(", ", LocalAddresses())}\nTrusted devices: {peers.Count}\nReachable now: {peers.Count(p => IsOnline(p.Id))}\nDiscovery: {(Snapshot.Settings.DiscoveryEnabled ? "enabled (UDP 47822)" : "disabled")}\n{NetworkError}\nGuest Wi-Fi, AP isolation, VPNs and firewalls can block LAN connections.";
+    }
+    private void Report(string id, long bytes, long total, double speed)
+    {
+        var notify = !progress.TryGetValue(id, out var old) || bytes == total || bytes - old.Bytes >= 512 * 1024;
+        progress[id] = new TransferProgress(bytes, total, speed);
+        if (notify) Notify();
+    }
+    private static void EnsureAck(Packet response) { if (response.Type != "Ack") throw new IOException("The other device did not acknowledge the operation."); }
+    private async Task<TcpClient> ConnectAsync(Peer peer, CancellationToken ct)
+    {
+        var client = new TcpClient();
+        using var connectTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        connectTimeout.CancelAfter(TimeSpan.FromSeconds(5));
+        try { await client.ConnectAsync(peer.Host, peer.Port, connectTimeout.Token); client.NoDelay = true; return client; }
+        catch { client.Dispose(); throw; }
+    }
+    private async Task<SslStream> ClientTlsAsync(TcpClient client, string pinnedId, CancellationToken ct)
+    {
+        var tls = new SslStream(client.GetStream(), false, (_, cert, _, _) => cert is not null && Identity.Fingerprint(cert) == pinnedId);
+        try
+        {
+            await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = "Ping Device", ClientCertificates = new X509CertificateCollection { certificate! }, AllowTlsResume = false, EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13, CertificateRevocationCheckMode = X509RevocationMode.NoCheck }, ct);
+            return tls;
+        }
+        catch { await tls.DisposeAsync(); throw; }
+    }
+
+    public static void ValidateFileName(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name) || name.Length > 180 || name is "." or ".." || name.IndexOfAny(['/', '\\', ':', '\0', '<', '>', '|', '?', '*']) >= 0 || name.Any(char.IsControl) || name.EndsWith('.') || name.EndsWith(' ')) throw new InvalidDataException("This file name is not supported. Rename the file first.");
+        var root = name.Split('.')[0].ToUpperInvariant();
+        if (root is "CON" or "PRN" or "AUX" or "NUL" || (root.Length == 4 && (root.StartsWith("COM") || root.StartsWith("LPT")) && root[3] is >= '0' and <= '9')) throw new InvalidDataException("Reserved file name.");
+    }
+    private static void ValidateMessageId(string id) { if (string.IsNullOrEmpty(id) || id.Length != 32 || !id.All(Uri.IsHexDigit)) throw new InvalidDataException("Invalid message ID."); }
+    public static IReadOnlyList<string> LocalAddresses() => NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up && n.NetworkInterfaceType != NetworkInterfaceType.Loopback).SelectMany(n => n.GetIPProperties().UnicastAddresses).Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork).Select(a => a.Address.ToString()).Distinct().ToArray();
+
+    private const string DiscoveryDown = "Discovery unavailable. Use a pairing invitation with the device's local IP.";
+    // Wi-Fi drops, and Android refuses local traffic until it is allowed, so discovery keeps trying.
+    private async Task DiscoverAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                try { await AnnounceAsync(ct); }
+                catch (SocketException) { if (NetworkError != DiscoveryDown) { NetworkError = DiscoveryDown; Notify(); } }
+                await Task.Delay(TimeSpan.FromSeconds(5), ct);
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+    private async Task AnnounceAsync(CancellationToken ct)
+    {
+        using var udp = new UdpClient(AddressFamily.InterNetwork);
+        udp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+        udp.Client.Bind(new IPEndPoint(IPAddress.Any, 47822));
+        udp.EnableBroadcast = true;
+        var receive = ReceiveBeaconsAsync(udp, ct);
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                if (receive.IsCompleted) await receive;
+                if (Snapshot.Settings.DiscoveryEnabled)
+                {
+                    var beacon = new NearbyDevice(DeviceId, Snapshot.Settings.DeviceName, Platform, "", Port, DateTimeOffset.UtcNow);
+                    var data = Encoding.UTF8.GetBytes("PING1 " + JsonSerializer.Serialize(beacon, EncryptedStateStore.Json));
+                    await udp.SendAsync(data, new IPEndPoint(IPAddress.Broadcast, 47822), ct);
+                }
+                if (NetworkError == DiscoveryDown) { NetworkError = null; Notify(); }
+                await Task.Delay(TimeSpan.FromSeconds(5), ct);
+            }
+        }
+        finally { udp.Close(); try { await receive; } catch (Exception ex) when (ex is OperationCanceledException or SocketException or ObjectDisposedException) { } }
+    }
+    private async Task ReceiveBeaconsAsync(UdpClient udp, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            var result = await udp.ReceiveAsync(ct);
+            if (!Snapshot.Settings.DiscoveryEnabled || result.Buffer.Length > 2048) continue;
+            var text = Encoding.UTF8.GetString(result.Buffer);
+            if (!text.StartsWith("PING1 ")) continue;
+            try
+            {
+                var beacon = JsonSerializer.Deserialize<NearbyDevice>(text[6..], EncryptedStateStore.Json);
+                if (beacon is null || beacon.Id == DeviceId || beacon.Id.Length != 64 || beacon.Name.Length > 64 || beacon.Port is < 1 or > 65535) continue;
+                if (nearby.Count > 128) foreach (var entry in nearby.Where(p => p.Value.Seen < DateTimeOffset.UtcNow.AddSeconds(-20))) nearby.TryRemove(entry.Key, out _);
+                if (nearby.Count < 128) nearby[beacon.Id] = beacon with { Host = result.RemoteEndPoint.Address.ToString(), Seen = DateTimeOffset.UtcNow };
+                // Discovery is an untrusted hint. RefreshPeerAsync proves the pinned identity before saving an address.
+                Notify();
+            }
+            catch (JsonException) { }
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+        lifetime.Cancel(); listener?.Stop();
+        foreach (var cancel in sends.Values) cancel.Cancel();
+        foreach (var task in new[] { acceptLoop, queueLoop, discoveryLoop }.OfType<Task>())
+            try { await task; } catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or SocketException) { }
+        await Task.WhenAll(handlers.Values);
+        var wait = Stopwatch.StartNew();
+        while (!sends.IsEmpty && wait.Elapsed < TimeSpan.FromSeconds(5)) await Task.Delay(20);
+        certificate?.Dispose(); lifetime.Dispose();
+    }
+}

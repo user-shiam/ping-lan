@@ -1,0 +1,4 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>
+  <ItemGroup><ProjectReference Include="../Ping.UI/Ping.UI.csproj" /></ItemGroup>
+</Project>

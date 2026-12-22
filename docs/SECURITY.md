@@ -1,0 +1,39 @@
+# Security design
+
+Ping uses the platform TLS implementation through `SslStream`, with TLS 1.2/1.3 and certificate fingerprint pinning. Every device creates an independent RSA certificate. A saved fingerprint is the device identity; display names and discovery packets are not authentication.
+
+## Pairing
+
+Creating an invitation authorizes one device possessing that invitation to pair. The invitation includes a random 256-bit bearer token, the host's address, certificate fingerprint and expiry. It must travel through a trusted channel. Possession grants permission to send content; it is not merely a discovery code. A new invitation replaces the prior one. Tokens exist only in memory on the issuing device and expire after five minutes. The token is sent inside the fingerprint-verified TLS session, never in discovery beacons.
+
+Both sides present a certificate. An untrusted inbound certificate can complete a TLS handshake solely to submit a pairing request. The application rejects all content operations from identities absent from the trusted list. A valid invitation is consumed before trust is persisted. Reusing an invitation or using a revoked identity cannot authorize content operations. TLS resumption is disabled so identity checks occur on each connection. There is no global certificate-validation bypass or public unauthenticated content endpoint.
+
+Certificate pins intentionally replace public-CA hostname validation for this peer protocol. The certificate is self-issued and has no public hostname. Five-year certificate rotation and trust migration still need a user-facing implementation before a long-lived 1.0 release.
+
+## Local data
+
+`history.ping` is a versioned AES-256-GCM envelope. Every save has a fresh random nonce and authenticates the format label. Writes use a temporary file followed by replacement; in-memory state becomes visible only after a successful save. Missing keys or invalid ciphertext cause startup to stop without overwriting the existing history. Do not copy or restore encrypted history without its OS-protected identity and encryption key.
+
+The Windows fallback secret store calls current-user DPAPI. Native apps use MAUI SecureStorage. A compromised device/account can still access data available to that user. The optional non-Windows browser host stores secret files with owner-only permissions; use the native app for OS-backed secret storage.
+
+File bodies are streamed to disk without base64 encoding. Source copies and received attachments are not encrypted by Ping at rest. Paused incoming transfers leave `.ping-part` files for recovery. Clearing history leaves attachments, outgoing copies, partial files and duplicate-delivery tombstones on disk. Secure erasure and a storage-management interface are not implemented.
+
+## File handling
+
+Incoming file names reject path separators, drive syntax, control characters, reserved Windows names and trailing dots/spaces. Destinations include the full peer identity and message ID, preventing duplicate names from overwriting unrelated transfers. Each transfer has a per-message receive lock. Resume metadata must match the initial offer. A SHA-256 checksum is checked before completion; a mismatched partial file is discarded. Ping never executes a received attachment automatically.
+
+All paired devices may send files without per-transfer approval. Pair only devices you control. Disk quotas, malicious-file scanning and per-peer transfer rate limits remain future work.
+
+## Localhost UI
+
+The browser host binds to `127.0.0.1`, never the LAN address. It checks Host and Origin headers, uses Blazor antiforgery protection, sends restrictive response headers and checks browser Fetch Metadata for file/preview routes. Browser downloads use attachment disposition. Only raster image types are eligible for inline previews, limited to 8 MiB. SVG and HTML attachments are not rendered inline.
+
+Other software running as the same local user is outside this host's protection boundary. The native MAUI app does not open a localhost management web server.
+
+## Verification boundary
+
+The integration suite verifies functional authorization, pin-based pairing, revocation, storage correctness, framing, duplicate delivery and file integrity. These checks are not a security audit. Production release requires dependency review, protocol review, resource-exhaustion tests, signing and physical-device testing. Report issues privately to the repository owner; a public security contact has not yet been configured.
+
+## Changed addresses (0.2)
+
+If a paired device stops answering at its saved address, Ping may try an address announced through discovery for the same identity. The announcement is only a hint. The new address is saved after a TLS handshake proves the pinned certificate, so another device announcing that identity is refused. Turning discovery off on either device disables this recovery.

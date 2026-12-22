@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk.Razor">
+  <PropertyGroup>
+    <TargetFrameworks Condition="$([MSBuild]::IsOSPlatform('windows'))">net11.0-windows10.0.19041.0</TargetFrameworks>
+    <TargetFrameworks Condition="$([MSBuild]::IsOSPlatform('osx'))">net11.0-maccatalyst</TargetFrameworks>
+    <TargetFrameworks Condition="'$(PingBuildAndroid)' == 'true'">net11.0-android</TargetFrameworks>
+    <OutputType>Exe</OutputType><RootNamespace>Ping.App</RootNamespace><UseMaui>true</UseMaui><SingleProject>true</SingleProject>
+    <EnableDefaultCssItems>false</EnableDefaultCssItems>
+    <ApplicationTitle>Ping</ApplicationTitle><ApplicationId>app.pinglan.ping</ApplicationId>
+    <ApplicationDisplayVersion>0.2.2</ApplicationDisplayVersion><ApplicationVersion>4</ApplicationVersion>
+    <MauiVersion>11.0.10</MauiVersion>
+    <WindowsPackageType>None</WindowsPackageType>
+    <SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'maccatalyst'">17.0</SupportedOSPlatformVersion>
+    <SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'android'">24.0</SupportedOSPlatformVersion>
+    <SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">10.0.17763.0</SupportedOSPlatformVersion>
+    <TargetPlatformMinVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">10.0.17763.0</TargetPlatformMinVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <MauiIcon Include="Resources/AppIcon/appicon.svg" Color="#101413"/>
+    <MauiSplashScreen Include="Resources/Splash/splash.svg" Color="#141617" BaseSize="128,128"/>
+    <MauiFont Include="Resources/Fonts/*"/>
+    <MauiAsset Include="Resources/Raw/**" LogicalName="%(RecursiveDir)%(Filename)%(Extension)"/>
+    <MauiAsset Include="Resources/AppIcon/tray.png" LogicalName="tray.png"/>
+    <ProjectReference Include="../Ping.UI/Ping.UI.csproj"/>
+    <PackageReference Include="Microsoft.Maui.Controls" Version="$(MauiVersion)"/>
+    <PackageReference Include="Microsoft.AspNetCore.Components.WebView.Maui" Version="$(MauiVersion)"/>
+    <PackageReference Include="Microsoft.Extensions.Logging.Debug" Version="11.0.0"/>
+    <PackageReference Include="BarcodeScanning.Native.Maui" Version="3.1.0" Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'android'"/>
+    <PackageReference Include="Shiny.Maui.Controls.Desktop" Version="3.1.11" Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'"/>
+  </ItemGroup>
+</Project>

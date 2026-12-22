@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="src/Ping.Core/Ping.Core.csproj" />
+  <Project Path="src/Ping.UI/Ping.UI.csproj" />
+  <Project Path="src/Ping.Desktop/Ping.Desktop.csproj" />
+  <Project Path="tests/Ping.Tests/Ping.Tests.csproj" />
+</Solution>

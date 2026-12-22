@@ -1,0 +1,45 @@
+@using System.Globalization
+@using System.Text
+@using System.Text.RegularExpressions
+@* Text is always rendered as text. Only http and https addresses become links. *@
+<div class="message-text">@foreach (var part in parts) { if (part.Url is null) { @part.Text } else { <a href="@part.Url" target="_blank" rel="noopener noreferrer">@part.Text</a> } }</div>
+@code {
+    [Parameter, EditorRequired] public string Text { get; set; } = "";
+    private List<(string Text, string? Url)> parts = [];
+    private string? parsed;
+
+    protected override void OnParametersSet()
+    {
+        if (parsed == Text) return;
+        parsed = Text; parts = [];
+        var position = 0;
+        foreach (Match match in Links().Matches(Text))
+        {
+            var link = match.Value.TrimEnd('.', ',', ';', ':', '!', '?', ')', ']', '"', '\'');
+            if (!Uri.TryCreate(link, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")) continue;
+            if (match.Index > position) parts.Add((Text[position..match.Index], null));
+            parts.Add((link, uri.AbsoluteUri));
+            position = match.Index + link.Length;
+        }
+        if (position < Text.Length) parts.Add((Text[position..], null));
+    }
+
+    /// <summary>One to three emoji on their own are shown large, without a bubble.</summary>
+    public static bool IsJumbo(string text)
+    {
+        if (text.Length is 0 or > 40) return false;
+        var count = 0;
+        var elements = StringInfo.GetTextElementEnumerator(text);
+        while (elements.MoveNext())
+        {
+            var element = elements.GetTextElement();
+            if (string.IsNullOrWhiteSpace(element)) continue;
+            var first = element.EnumerateRunes().First().Value;
+            if (first is not (>= 0x1F300 and <= 0x1FAFF or >= 0x2600 and <= 0x27BF or >= 0x1F1E6 and <= 0x1F1FF) || ++count > 3) return false;
+        }
+        return count > 0;
+    }
+
+    [GeneratedRegex(@"https?://[^\s<>]+", RegexOptions.IgnoreCase)]
+    private static partial Regex Links();
+}

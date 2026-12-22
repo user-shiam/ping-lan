@@ -1,0 +1,70 @@
+# Ping
+
+Chat with your devices. A private LAN messenger for Windows, Android and macOS, built with C# and .NET MAUI Blazor Hybrid.
+
+**This is a working 0.2 preview, not the finished 1.0 described in the original blueprint.** See [release status](docs/RELEASE-STATUS.md) for what has been built and what still needs work.
+
+## Run on Windows
+
+Open `artifacts/Ping-win-x64/Ping.App.exe` after publishing, or run:
+
+```powershell
+./scripts/Start-Ping.ps1
+```
+
+Keep the published directory together; copying only the EXE will not work. The native app uses the installed Microsoft Edge WebView2 runtime. Windows may prompt for private-network firewall access; that decision stays with you.
+
+The optional browser host runs only on this computer:
+
+```powershell
+./scripts/Start-Ping.ps1 -Browser
+# Open http://127.0.0.1:5188
+```
+
+Close another Ping instance before starting a new one on the same peer port. To test two browser-host instances, give the second a different `PING_DATA` directory, `PING_PORT`, and `PING_UI_PORT`. Never share a data directory between running instances.
+
+## Pair and share
+
+1. Install/open Ping on both devices on the same Wi-Fi or LAN.
+2. On the first device, select **Add a device → Make an invitation**.
+3. Copy that invitation to the second device using a trusted channel, then select **Use an invitation** and paste it. It expires in five minutes and can be used once. The QR code contains the same invitation, and Ping on Android can scan it.
+4. Choose the paired device to send text, code, images or files. **Everyone** sends a separate copy to each paired device.
+
+Offline messages stay in the local queue. File transfers can pause and resume; received bytes are verified before completion. Files are never launched automatically. Revoking a device stops future connections and cancels its pending outgoing messages.
+
+## Build and test
+
+The repository pins .NET SDK 11.0.101. This workspace also has a private SDK in `.tools/dotnet`, which the PowerShell scripts use automatically. Standard .NET installations work too.
+
+```powershell
+dotnet build Ping.slnx
+dotnet run --project tests/Ping.Tests
+# Or: ./scripts/Test-Ping.ps1
+
+dotnet workload install maui-windows
+./scripts/Publish-Ping.ps1 -Platform Windows
+```
+
+The solution contains the core, shared UI, localhost host and executable integration suite. The native project is built separately so contributors can test the engine without installing mobile workloads. The test runner returns a non-zero exit code on failure and writes `TestResults/results.json`.
+
+An optional `tests/Ping.Fixture` executable creates an explicitly labeled UI review conversation by sending messages and a file between two real local engines. It writes only a new `.ping-data/ui-fixture` directory, refuses to overwrite an existing fixture, and is never invoked by the product.
+
+For Android, install `maui-android`, a compatible Android SDK and Java SDK, then use `./scripts/Publish-Ping.ps1 -Platform Android`. Android SDK paths can be passed as `AndroidSdkDirectory` and `JavaSdkDirectory` MSBuild properties. macOS builds require a Mac, Xcode and the `maui-maccatalyst` workload. See [building on a Mac](docs/BUILD-MAC.md). Signing and notarization require the owner's credentials.
+
+## Project map
+
+| Project | Purpose |
+| --- | --- |
+| `src/Ping.Core` | Identity, authenticated transport, discovery, durable queues, encrypted metadata, streaming transfers |
+| `src/Ping.UI` | Shared responsive UI: network map, chat, sending and bundled assets |
+| `src/Ping.App` | Native Windows/Android/Mac Catalyst shell and OS secure storage |
+| `src/Ping.Desktop` | Optional loopback-only browser host for development and desktop use |
+| `tests/Ping.Tests` | Real two-instance integration tests and protocol/storage checks |
+
+## Privacy and storage
+
+Normal sharing does not use a server, account, analytics, CDN or internet connection. First-time build and dependency restore do need internet access. Nearby discovery announces the device's display name, certificate fingerprint and listening port on the LAN. It does not grant trust.
+
+History, settings, trust records and queued message metadata are stored in an AES-GCM encrypted local snapshot. Native keys use MAUI SecureStorage; Windows browser-host secrets use current-user DPAPI. **Downloaded attachments and outgoing file copies are ordinary files on disk.** Clearing chat history does not securely erase those files. Use OS disk encryption for protection at rest. The optional Unix browser host uses restrictive filesystem permissions for its secret files and is not equivalent to the native OS key store.
+
+See [security design](docs/SECURITY.md), [protocol](docs/PROTOCOL.md), and [release status](docs/RELEASE-STATUS.md). MIT licensed.
