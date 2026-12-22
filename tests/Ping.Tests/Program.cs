@@ -285,6 +285,16 @@ await Test("Beacons reach every private network and its gateway", () =>
         await Wait(()=>pc.Snapshot.Messages.Any(m=>m.Text=="fast again") && phone.Snapshot.Messages.Any(m=>m.Text=="fast too"),40000);
         Assert(air.Dials==dials,"Still using the fallback");
     });
+    await Test("A resting phone is left alone but still gets messages at once", async () =>
+    {
+        phone.Resting=true; await Task.Delay(12000);
+        var calls=(phone.CheckIns,pc.CheckIns); await Task.Delay(22000);
+        Assert((phone.CheckIns,pc.CheckIns)==calls,"Still checking in often");
+        Assert(phone.IsOnline(pcId) && pc.IsOnline(phoneId),"A resting device looks offline");
+        await pc.SendTextAsync([phoneId],"wake up"); await Wait(()=>phone.Snapshot.Messages.Any(m=>m.Text=="wake up"),4000);
+        phone.Resting=false; await Wait(()=>phone.CheckIns>calls.Item1,4000);
+        var normal=pc.CheckIns; await Wait(()=>pc.CheckIns>=normal+2,25000);
+    });
     await phone.DisposeAsync(); await pc.DisposeAsync();
 }
 await b.DisposeAsync();

@@ -5,11 +5,12 @@ using Shiny.Maui.Controls.Desktop.TrayIcon;
 #endif
 namespace Ping.App;
 
-/// <summary>
-/// Owns the window's life beyond the web view: tray icon, close-to-tray, the global Quick Ping
-/// shortcut and system notifications. Only Windows is implemented; elsewhere the window behaves normally.
-/// </summary>
 #if WINDOWS
+/// <summary>
+/// Owns Ping's life beyond its window: receiving after the window closes, and system notifications that
+/// open the right chat. Windows adds a tray icon and the global Quick Ping shortcut. The Android and Mac
+/// versions are in their Platforms folders.
+/// </summary>
 public sealed class NativeLifetime(PingEngine engine, IServiceProvider services)
 {
     private const string Shortcut = "Ctrl+Shift+Space";
@@ -19,9 +20,12 @@ public sealed class NativeLifetime(PingEngine engine, IServiceProvider services)
     private Microsoft.UI.Xaml.Window? native;
     private ITrayIcon? tray;
     private IDisposable? hotKey;
+    private string? notifiedChat;
     private bool quitting, focused = true, toldAboutTray, quickPending;
 
     public bool Supported => true;
+    public bool CanQuit => true;
+    public string Description => "Closing the window tucks Ping into the system tray";
 
     public void Attach(Window window)
     {
@@ -64,6 +68,7 @@ public sealed class NativeLifetime(PingEngine engine, IServiceProvider services)
                 .Item("Quit Ping", Quit)));
             icon.PrimaryClick += (_, _) => Show();
             icon.IsVisible = true;
+            Platforms.Windows.NotificationClicks.Listen(() => MainThread.BeginInvokeOnMainThread(OpenNotified));
             tray = icon;
             OnChanged();
         }
@@ -85,13 +90,15 @@ public sealed class NativeLifetime(PingEngine engine, IServiceProvider services)
 
     private void OnMessage(ChatMessage message)
     {
-        var state = engine.Snapshot;
-        if (focused || !state.Settings.DesktopNotifications) return;
-        var name = state.Peers.FirstOrDefault(p => p.Id == message.PeerId)?.Name ?? "Ping";
-        var body = !state.Settings.NotificationPreviews
-            ? message.Kind == MessageKind.File ? "Sent you a file" : "Sent you a ping"
-            : message.Text.Length > 120 ? message.Text[..120] + "…" : message.Text;
-        MainThread.BeginInvokeOnMainThread(() => tray?.ShowNotification(name, body));
+        if (focused || Alert.For(engine, message) is not { } alert) return;
+        MainThread.BeginInvokeOnMainThread(() => { notifiedChat = message.PeerId; tray?.ShowNotification(alert.Title, alert.Body); });
+    }
+
+    private void OpenNotified()
+    {
+        Show();
+        if (notifiedChat is { } chat) ChatInbox.Put(chat);
+        notifiedChat = null;
     }
 
     private void OnChanged()
@@ -120,6 +127,7 @@ public sealed class NativeLifetime(PingEngine engine, IServiceProvider services)
         native.AppWindow.Show();
         if (native.AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter { State: Microsoft.UI.Windowing.OverlappedPresenterState.Minimized } presenter) presenter.Restore();
         native.Activate();
+        Platforms.Windows.NotificationClicks.BringToFront(WinRT.Interop.WindowNative.GetWindowHandle(native));
         focused = true;
     }
 
@@ -130,7 +138,8 @@ public sealed class NativeLifetime(PingEngine engine, IServiceProvider services)
         focused = false;
         if (toldAboutTray) return;
         toldAboutTray = true;
-        tray.ShowNotification("Ping is still listening", "Find it in the system tray. Right-click the icon to quit.");
+        notifiedChat = null;
+        tray.ShowNotification("Ping is still listening", "Click here or the tray icon to open it. Right-click the icon to quit.");
     }
 
     public void Quit()
@@ -148,15 +157,32 @@ public sealed class NativeLifetime(PingEngine engine, IServiceProvider services)
         (tray as IDisposable)?.Dispose(); tray = null;
     }
 }
-#else
+#elif !ANDROID && !MACCATALYST
 public sealed class NativeLifetime
 {
     public event Action? QuickPingRequested { add { } remove { } }
     public string? Status => null;
     public bool Supported => false;
+    public bool CanQuit => false;
+    public string Description => "";
     public void Attach(Window window) { }
     public bool TakePendingQuickPing() => false;
     public void Hide() { }
     public void Quit() => Application.Current?.Quit();
 }
 #endif
+
+/// <summary>What a system notification says about a message.</summary>
+internal static class Alert
+{
+    public static (string Title, string Body)? For(PingEngine engine, ChatMessage message)
+    {
+        var state = engine.Snapshot;
+        if (!state.Settings.DesktopNotifications) return null;
+        var name = state.Peers.FirstOrDefault(p => p.Id == message.PeerId)?.Name ?? "Ping";
+        var body = !state.Settings.NotificationPreviews
+            ? message.Kind == MessageKind.File ? "Sent you a file" : "Sent you a ping"
+            : message.Text.Length > 120 ? message.Text[..120] + "…" : message.Text;
+        return (name, body);
+    }
+}

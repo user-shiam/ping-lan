@@ -36,8 +36,9 @@
     </array>
     <key>UIApplicationSceneManifest</key>
     <dict>
+        <!-- With one fixed window, macOS quits Ping when that window closes. This lets Ping keep receiving and reopen from the Dock. -->
         <key>UIApplicationSupportsMultipleScenes</key>
-        <false/>
+        <true/>
         <key>UISceneConfigurations</key>
         <dict>
             <key>UIWindowSceneSessionRoleApplication</key>

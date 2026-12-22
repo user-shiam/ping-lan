@@ -25,6 +25,8 @@ public sealed class PingEngine : IAsyncDisposable
     private readonly CancellationTokenSource lifetime = new();
     private readonly ConcurrentDictionary<string, CancellationTokenSource> sends = new();
     private readonly ConcurrentDictionary<string, DateTimeOffset> online = new();
+    private readonly ConcurrentDictionary<string, byte> restingPeers = new();
+    private volatile bool resting, greetNow;
     private readonly ConcurrentDictionary<string, NearbyDevice> nearby = new();
     private readonly ConcurrentDictionary<string, TransferProgress> progress = new();
     private readonly ConcurrentDictionary<string, byte> receiving = new();
@@ -61,9 +63,19 @@ public sealed class PingEngine : IAsyncDisposable
     public string? NetworkError { get; private set; }
     public IReadOnlyCollection<NearbyDevice> Nearby => nearby.Values.Where(x => x.Seen > DateTimeOffset.UtcNow.AddSeconds(-20)).ToArray();
     public IReadOnlyDictionary<string, TransferProgress> Progress => progress;
-    public bool IsOnline(string id) => online.TryGetValue(id, out var seen) && seen > DateTimeOffset.UtcNow.AddSeconds(-20);
+    public bool IsOnline(string id) => online.TryGetValue(id, out var seen) && seen > DateTimeOffset.UtcNow.AddSeconds(ChecksRarely(id) ? -80 : -20);
+    /// <summary>
+    /// Set while nobody is looking at Ping on a phone. Every check-in wakes the phone for a full encrypted handshake, so both
+    /// sides then check in about once a minute. Messages are still sent and received at once.
+    /// </summary>
+    public bool Resting { get => resting; set { if (resting == value) return; resting = value; if (!value) greetNow = true; } }
+    private bool ChecksRarely(string id) => resting || restingPeers.ContainsKey(id);
+    private void Note(string id, Packet packet) { if (packet.Resting) restingPeers[id] = 0; else restingPeers.TryRemove(id, out _); }
+    /// <summary>Contact in either direction counts, so two devices do not both have to call.</summary>
+    private bool IsDue(string id) => !ChecksRarely(id) || IsOnFallback(id) || !online.TryGetValue(id, out var seen) || seen < DateTimeOffset.UtcNow.AddSeconds(-50);
+    internal int CheckIns;
     /// <summary>True while a device is reachable only over the fallback link.</summary>
-    public bool IsOnFallback(string id) => onFallback.TryGetValue(id, out var seen) && seen > DateTimeOffset.UtcNow.AddSeconds(-25);
+    public bool IsOnFallback(string id) => onFallback.TryGetValue(id, out var seen) && seen > DateTimeOffset.UtcNow.AddSeconds(ChecksRarely(id) ? -80 : -25);
     public AppState Snapshot { get { lock (stateLock) return Clone(state); } }
     private static AppState Clone(AppState value) => JsonSerializer.Deserialize<AppState>(JsonSerializer.SerializeToUtf8Bytes(value, EncryptedStateStore.Json), EncryptedStateStore.Json)!;
     private Peer? FindPeer(string id) { lock (stateLock) return state.Peers.FirstOrDefault(x => x.Id == id) is { } p ? p with { } : null; }
@@ -164,7 +176,7 @@ public sealed class PingEngine : IAsyncDisposable
     {
         foreach (var message in Snapshot.Messages.Where(m => m.PeerId == id)) if (sends.TryGetValue(message.Id, out var cancel)) cancel.Cancel();
         await MutateAsync(s => { s.Peers.RemoveAll(p => p.Id == id); foreach (var m in s.Messages.Where(m => m.PeerId == id && m.Outgoing && m.State is DeliveryState.Pending or DeliveryState.Sending or DeliveryState.Paused or DeliveryState.Failed)) m.State = DeliveryState.Cancelled; });
-        online.TryRemove(id, out _);
+        online.TryRemove(id, out _); restingPeers.TryRemove(id, out _);
     }
 
     public Task RenamePeerAsync(string id, string name)
@@ -307,12 +319,14 @@ public sealed class PingEngine : IAsyncDisposable
                 switch (packet.Type)
                 {
                     case "Hello":
+                        Note(remoteId, packet);
                         // The caller proved who it is, so its address is a better hint than any broadcast. On a hotspot it may be the only one.
                         if (from is not null && packet.Port is > 0 and <= 65535) nearby[remoteId] = new NearbyDevice(remoteId, FindPeer(remoteId)?.Name ?? "", "", from.Address.ToString(), packet.Port, DateTimeOffset.UtcNow);
                         await LearnAsync(remoteId, packet.Bluetooth);
-                        await Wire.WriteAsync(tls, new Packet { Type = "Ack", Name = Snapshot.Settings.DeviceName, Bluetooth = fallback?.Address }, timeout.Token);
+                        await Wire.WriteAsync(tls, new Packet { Type = "Ack", Name = Snapshot.Settings.DeviceName, Bluetooth = fallback?.Address, Resting = resting }, timeout.Token);
                         break;
                     case "Collect":
+                        Note(remoteId, packet);
                         timeout.CancelAfter(Timeout.InfiniteTimeSpan);
                         while (ClaimFor(remoteId, ct) is { } next) if (!await SendQueuedAsync(next.Message, next.Cancel, tls)) return;
                         timeout.CancelAfter(TimeSpan.FromSeconds(20));
@@ -429,13 +443,15 @@ public sealed class PingEngine : IAsyncDisposable
                     if (sends.TryAdd(message.Id, cancel)) _ = SendQueuedAsync(message, cancel);
                     else cancel.Dispose();
                 }
-                if (heartbeat < DateTimeOffset.UtcNow.AddSeconds(-8))
+                if (greetNow || heartbeat < DateTimeOffset.UtcNow.AddSeconds(resting ? -30 : -8))
                 {
+                    var everyone = greetNow;
+                    greetNow = false;
                     heartbeat = DateTimeOffset.UtcNow;
-                    await Task.WhenAll(snapshot.Peers.Select(p => RefreshPeerAsync(p, ct)));
+                    await Task.WhenAll(snapshot.Peers.Where(p => everyone || IsDue(p.Id)).Select(p => RefreshPeerAsync(p, ct)));
                     Notify();
                 }
-                await Task.Delay(500, ct);
+                await Task.Delay(resting ? 2000 : 500, ct);
             }
         }
         catch (OperationCanceledException) { }
@@ -499,13 +515,15 @@ public sealed class PingEngine : IAsyncDisposable
     private async Task<bool> ProbeAsync(Peer peer, CancellationToken ct)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct); timeout.CancelAfter(TimeSpan.FromSeconds(3));
+        Interlocked.Increment(ref CheckIns);
         try
         {
             using var client = await ConnectAsync(peer, timeout.Token);
             await using var tls = await ClientTlsAsync(client.GetStream(), peer.Id, timeout.Token);
-            await Wire.WriteAsync(tls, new Packet { Type = "Hello", Port = Port, Bluetooth = fallback?.Address }, timeout.Token);
+            await Wire.WriteAsync(tls, new Packet { Type = "Hello", Port = Port, Bluetooth = fallback?.Address, Resting = resting }, timeout.Token);
             var answer = await Wire.ReadAsync(tls, timeout.Token);
             EnsureAck(answer);
+            Note(peer.Id, answer);
             online[peer.Id] = DateTimeOffset.UtcNow;
             // Back on a shared network, which is always faster.
             if (onFallback.TryRemove(peer.Id, out _)) ClearRetries(peer.Id);
@@ -552,7 +570,7 @@ public sealed class PingEngine : IAsyncDisposable
             try
             {
                 await using var tls = await OpenFallbackAsync(peer, timeout.Token);
-                await Wire.WriteAsync(tls, new Packet { Type = "Collect" }, timeout.Token);
+                await Wire.WriteAsync(tls, new Packet { Type = "Collect", Resting = resting }, timeout.Token);
                 while (true)
                 {
                     var packet = await Wire.ReadAsync(tls, timeout.Token);
@@ -672,7 +690,7 @@ public sealed class PingEngine : IAsyncDisposable
                         catch (SocketException) when (!target.Equals(IPAddress.Broadcast)) { }
                 }
                 if (NetworkError == DiscoveryDown) { NetworkError = null; Notify(); }
-                await Task.Delay(TimeSpan.FromSeconds(5), ct);
+                await Task.Delay(TimeSpan.FromSeconds(resting ? 15 : 5), ct);
             }
         }
         finally { udp.Close(); try { await receive; } catch (Exception ex) when (ex is OperationCanceledException or SocketException or ObjectDisposedException) { } }

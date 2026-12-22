@@ -9,7 +9,8 @@ What 1.0 does, how it was checked, and what it leaves out.
 - Code is recognised automatically (or with ``` fences) and shown with line numbers. There is no code mode to switch.
 - Two-pane desktop layout, single-pane mobile layout, light/dark/system appearance, reduced-motion support and optional synthesised sounds.
 - Persistent unread markers, separate drafts per chat, large emoji, clickable http/https links and automatic return to the newest message.
-- Windows tray icon with unread badge, close-to-tray, single running copy, global Ctrl+Shift+Space Quick Ping and notifications while Ping is not focused.
+- Windows tray icon with unread badge, close-to-tray, single running copy and global Ctrl+Shift+Space Quick Ping.
+- Notifications on Windows, Android and Mac while Ping is not in front. Clicking one opens that chat. All three keep receiving after the window is closed.
 - Android camera scanning of pairing invitations, and Ping in the Share menu of other apps.
 - Fallbacks without a shared network: phone hotspots, then Bluetooth between Android and Windows.
 - Windows setup file with a Start menu entry, updates and uninstall.
@@ -28,10 +29,10 @@ What 1.0 does, how it was checked, and what it leaves out.
 ## Not in 1.0
 
 - Physical Android and Mac interoperability, long-running foreground/background behavior and lifecycle recovery tests.
-- A foreground service on Android. Ping receives there only while it is running, so keep it open when expecting something.
+- Starting with the phone. After a restart, open Ping once on Android.
 - Bluetooth on macOS, between two phones, or between two computers.
 - Windows startup registration and Explorer context menu; macOS menu bar, global shortcut and Share integration.
-- Clickable notifications, Android and macOS notifications, read receipts, editing sent messages, Markdown rendering and syntax-colored code blocks.
+- Read receipts, editing sent messages, Markdown rendering and syntax-colored code blocks.
 - Directory transfer, video/PDF previews, file/storage cleanup controls and per-peer quotas.
 - mDNS/DNS-SD, IPv6 discovery and more thorough compatibility negotiation.
 - SQLite/SQLCipher persistence from the original proposal. Ping uses an AES-GCM encrypted JSON snapshot; history operations currently rewrite the snapshot and are unsuitable for unbounded history sizes.
@@ -45,6 +46,15 @@ The executable integration suite runs two independent engines over real loopback
 Browser inspection exercised setup, navigation, settings and pairing controls. A UI binding problem discovered during that inspection was fixed. Desktop CSS geometry was checked at 1180 × 820 and the narrow layout was visually inspected. The browser's full desktop screenshot capture was unreliable, so it is not evidence of a complete visual audit. Native Windows startup was observed as a running Ping window/process with the listener active; full native UI automation stalled and is not counted as passed.
 
 Use the latest `TestResults/results.json` and generated build output as the authoritative local results. Android APK packaging and Windows portable output are provided when their builds complete. No Mac binary can be built or validated from this Windows machine.
+
+## 1.0.2 changes
+
+- Android keeps receiving after Ping is closed, and shows a notification for each device that sent something. Android requires a small permanent notification for this. "Keep running when closed" in Settings turns it off.
+- Windows: clicking a notification opens Ping at that chat. The tray library ignored those clicks. The window now also comes to the front when Windows refuses to give it the keyboard.
+- Mac: the same notifications, and closing the window no longer quits Ping. **Compiled against Apple's definitions only. Not run on a Mac.**
+- While nobody is looking at Ping on the phone, both sides check in about once a minute instead of every 8 seconds, to save its battery. Messages still go out at once.
+- 28/28 integration tests, one of them new.
+- Checked on an Android 16 emulator: message and notification with the window closed, after Android restarted Ping, and opening the chat from the notification. Phones from some makers stop background apps anyway, unless Ping is allowed in their battery settings.
 
 ## 1.0.1 changes
 

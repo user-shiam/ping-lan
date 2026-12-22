@@ -53,6 +53,8 @@ public partial class PingShell
             DeviceActions.QuickPingRequested += OnQuickPingRequested;
             if (DeviceActions.TakePendingQuickPing()) OpenQuick();
             DeviceActions.ShareReceived += OnShareReceived;
+            DeviceActions.ChatRequested += OnChatRequested;
+            await ShowRequestedChat();
             await ShowShared();
         }
         catch (Exception ex) { fatal = ex.Message; }
@@ -101,6 +103,15 @@ public partial class PingShell
     }
     private void OnQuickPingRequested() { if (!disposed) _ = InvokeAsync(() => { OpenQuick(); StateHasChanged(); }); }
     private void OnShareReceived() { if (!disposed) _ = InvokeAsync(async () => { await ShowShared(); StateHasChanged(); }); }
+    private void OnChatRequested() { if (!disposed) _ = InvokeAsync(async () => { await ShowRequestedChat(); StateHasChanged(); }); }
+    private async Task ShowRequestedChat()
+    {
+        if (DeviceActions.TakeRequestedChat() is not { } id) return;
+        state = Engine.Snapshot;
+        if (state.Peers.All(p => p.Id != id)) return;
+        CloseDialog();
+        await Select(id);
+    }
     // Another app can open Ping with anything it likes, so a share always waits for someone to pick the device.
     private async Task ShowShared()
     {
@@ -287,10 +298,17 @@ public partial class PingShell
     private static int Percent(TransferProgress p) => p.Total == 0 ? 100 : (int)Math.Clamp(100d * p.Bytes / p.Total, 0, 100);
     private static string Remaining(TransferProgress p) => p.BytesPerSecond <= 0 ? "Working out the time…" : TimeSpan.FromSeconds(Math.Max(0, p.Total - p.Bytes) / p.BytesPerSecond).TotalSeconds is var s && s < 60 ? $"{(int)s}s left" : $"{(int)(s / 60)}m left";
     public static string FormatBytes(long bytes) { string[] units = ["B", "KB", "MB", "GB", "TB"]; double value = bytes; var i = 0; while(value >= 1024 && i < units.Length - 1) { value /= 1024; i++; } return $"{value:0.#} {units[i]}"; }
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
-        disposed = true; invitationTimer?.Dispose(); DeviceActions.QuickPingRequested -= OnQuickPingRequested; DeviceActions.ShareReceived -= OnShareReceived; Engine.Changed -= OnEngineChanged; Engine.MessageReceived -= OnMessageReceived;
-        if(module is not null) { try { await module.InvokeVoidAsync("dispose"); await module.DisposeAsync(); } catch(JSDisconnectedException) { } }
-        reference?.Dispose();
+        disposed = true; invitationTimer?.Dispose(); DeviceActions.QuickPingRequested -= OnQuickPingRequested; DeviceActions.ShareReceived -= OnShareReceived; DeviceActions.ChatRequested -= OnChatRequested; Engine.Changed -= OnEngineChanged; Engine.MessageReceived -= OnMessageReceived;
+        // Android and Mac wait for this on the thread the page needs to answer, so waiting for the page here would freeze Ping.
+        _ = LeavePage();
+        return ValueTask.CompletedTask;
+    }
+    private async Task LeavePage()
+    {
+        try { if (module is not null) { await module.InvokeVoidAsync("dispose"); await module.DisposeAsync(); } }
+        catch (Exception ex) when (ex is JSException or JSDisconnectedException or OperationCanceledException or ObjectDisposedException or InvalidOperationException) { }
+        finally { reference?.Dispose(); }
     }
 }

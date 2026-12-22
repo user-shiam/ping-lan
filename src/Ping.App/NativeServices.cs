@@ -16,12 +16,15 @@ public sealed class NativeActions(NativeLifetime lifetime) : IDeviceActions
     public string? SuggestedName => OperatingSystem.IsAndroid() ? DeviceInfo.Current.Model : null;
     public bool CanScanQr => OperatingSystem.IsAndroid();
     public bool SupportsBackground => lifetime.Supported;
-    public string BackgroundDescription => "Closing the window tucks Ping into the system tray";
+    public bool CanQuit => lifetime.CanQuit;
+    public string BackgroundDescription => lifetime.Description;
     public string? BackgroundStatus => lifetime.Status;
     public event Action? QuickPingRequested { add => lifetime.QuickPingRequested += value; remove => lifetime.QuickPingRequested -= value; }
     public bool TakePendingQuickPing() => lifetime.TakePendingQuickPing();
     public event Action? ShareReceived { add => ShareInbox.Arrived += value; remove => ShareInbox.Arrived -= value; }
     public SharedItems? TakeShared() => ShareInbox.Take();
+    public event Action? ChatRequested { add => ChatInbox.Arrived += value; remove => ChatInbox.Arrived -= value; }
+    public string? TakeRequestedChat() => ChatInbox.Take();
 #if ANDROID
     public bool NeedsBluetooth => BluetoothLink.NeedsAttention;
     public Task TurnOnBluetoothAsync() => BluetoothLink.TurnOnAsync();

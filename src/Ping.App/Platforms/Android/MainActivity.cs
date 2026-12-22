@@ -13,6 +13,10 @@ namespace Ping.App;
 [IntentFilter([Intent.ActionSend, Intent.ActionSendMultiple], Categories = [Intent.CategoryDefault], DataMimeType = "*/*")]
 public class MainActivity : MauiAppCompatActivity
 {
+    public const string ChatExtra = "chat";
+    /// <summary>False once nobody can see Ping, even though it may still be receiving.</summary>
+    public static bool IsVisible { get; private set; }
+    private static NativeLifetime? Lifetime => IPlatformApplication.Current?.Services.GetService<NativeLifetime>();
     private const string LocalNetwork = "android.permission.ACCESS_LOCAL_NETWORK";
 
     protected override void OnCreate(Bundle? savedInstanceState)
@@ -24,6 +28,15 @@ public class MainActivity : MauiAppCompatActivity
         if (savedInstanceState is null && (Intent?.Flags & ActivityFlags.LaunchedFromHistory) == 0) Receive(Intent);
     }
 
+    protected override void OnStart() { base.OnStart(); IsVisible = true; Lifetime?.Seen(true); }
+    protected override void OnStop() { IsVisible = false; Lifetime?.Seen(false); base.OnStop(); }
+
+    public override void OnRequestPermissionsResult(int requestCode, string[] permissions, Permission[] grantResults)
+    {
+        base.OnRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == NativeLifetime.NotificationRequest) Lifetime?.ShowRunning();
+    }
+
     protected override void OnNewIntent(Intent? intent)
     {
         base.OnNewIntent(intent);
@@ -32,6 +45,7 @@ public class MainActivity : MauiAppCompatActivity
 
     private void Receive(Intent? intent)
     {
+        if (intent?.GetStringExtra(ChatExtra) is { } chat) { ChatInbox.Put(chat); return; }
         if (intent?.Action is not (Intent.ActionSend or Intent.ActionSendMultiple)) return;
         var text = intent.GetCharSequenceExtra(Intent.ExtraText)?.ToString();
         var type = Java.Lang.Class.FromType(typeof(Android.Net.Uri));

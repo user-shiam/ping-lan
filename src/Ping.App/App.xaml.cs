@@ -5,8 +5,11 @@ public partial class App : Application
     public App(NativeLifetime lifetime) { InitializeComponent(); this.lifetime = lifetime; }
     protected override Window CreateWindow(IActivationState? activationState)
     {
-        var window = new Window(new MainPage()) { Title = "Ping", Width = 1180, Height = 820, MinimumWidth = 390, MinimumHeight = 550 };
+        var page = new MainPage();
+        var window = new Window(page) { Title = "Ping", Width = 1180, Height = 820, MinimumWidth = 390, MinimumHeight = 550 };
         lifetime.Attach(window);
+        // Android and Mac can close the window while Ping keeps receiving. The next window starts a new page, so the old one must stop listening.
+        if (!OperatingSystem.IsWindows()) window.Destroying += (_, _) => page.Release();
         return window;
     }
 }

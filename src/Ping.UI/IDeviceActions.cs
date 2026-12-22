@@ -8,11 +8,15 @@ public interface IDeviceActions
     string? SuggestedName => null;
     bool CanScanQr => false;
     bool SupportsBackground => false;
+    bool CanQuit => false;
     string BackgroundDescription => "";
     string? BackgroundStatus => null;
     event Action? QuickPingRequested { add { } remove { } }
     event Action? ShareReceived { add { } remove { } }
     SharedItems? TakeShared() => null;
+    /// <summary>Someone clicked a notification. The id is the paired device whose chat to show.</summary>
+    event Action? ChatRequested { add { } remove { } }
+    string? TakeRequestedChat() => null;
     /// <summary>True when Bluetooth could reach a nearby computer, but is off or not allowed yet.</summary>
     bool NeedsBluetooth => false;
     Task TurnOnBluetoothAsync() => Task.CompletedTask;

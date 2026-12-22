@@ -20,6 +20,8 @@ The app appears at `artifacts/Ping-mac/Ping.app`.
 
 ## Signing
 
+macOS may also refuse notifications from an unsigned app. Messages still arrive; Ping only cannot announce them.
+
 Ping keeps its identity key in the macOS keychain. An app without a signed keychain entitlement can be refused with `MissingEntitlement`, and Ping then shows "Ping couldn't start". If that happens, sign it:
 
 1. Xcode, Settings, Accounts: add your Apple ID, then create an Apple Development certificate under Manage Certificates.

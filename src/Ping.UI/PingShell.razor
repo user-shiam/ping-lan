@@ -166,17 +166,17 @@
             <label class="switch-row"><span><strong>Show message text in alerts</strong><small>When off, alerts show only the sender</small></span><input type="checkbox" @bind="settingsDraft.NotificationPreviews"/></label>
             @if (DeviceActions.SupportsBackground)
             {
-                <h3>Windows</h3><label class="switch-row"><span><strong>Windows notifications</strong><small>Notify when Ping is in the background</small></span><input type="checkbox" @bind="settingsDraft.DesktopNotifications"/></label>
+                <h3>Background</h3><label class="switch-row"><span><strong>Notifications</strong><small>Notify when Ping is in the background</small></span><input type="checkbox" @bind="settingsDraft.DesktopNotifications"/></label>
                 <label class="switch-row"><span><strong>Keep running when closed</strong><small>@DeviceActions.BackgroundDescription</small></span><input type="checkbox" @bind="settingsDraft.RunInBackground"/></label>
                 @if (DeviceActions.BackgroundStatus is { } status) { <p class="notice">@status</p> }
             }
             @if(error is not null) { <p class="form-error" role="alert">@error</p> }
             <h3>Maintenance</h3>
-            <div class="settings-actions"><button class="secondary" @onclick="Diagnose"><Icon Name="wifi" Size="16"/>Check network</button><button class="secondary danger" @onclick="() => confirmClear = true"><Icon Name="trash" Size="16"/>Clear history</button>@if (DeviceActions.SupportsBackground) { <button class="secondary" @onclick="DeviceActions.QuitAsync">Quit Ping</button> }</div>
+            <div class="settings-actions"><button class="secondary" @onclick="Diagnose"><Icon Name="wifi" Size="16"/>Check network</button><button class="secondary danger" @onclick="() => confirmClear = true"><Icon Name="trash" Size="16"/>Clear history</button>@if (DeviceActions.CanQuit) { <button class="secondary" @onclick="DeviceActions.QuitAsync">Quit Ping</button> }</div>
             @if(confirmClear) { <div class="confirmation"><p>Remove delivered and cancelled messages from this device? Downloaded files stay where they are.</p><button class="secondary danger" @onclick="ClearHistory">Clear history</button><button class="secondary" @onclick="() => confirmClear = false">Cancel</button></div> }
             @if(diagnostics is not null) { <pre class="diagnostics">@diagnostics</pre> }
             <button class="primary full" @onclick="SaveSettings">Save changes</button>
-            <p class="about-line">Ping 1.0.1</p></section></div>
+            <p class="about-line">Ping 1.0.2</p></section></div>
     }
     @if (quick)
     {

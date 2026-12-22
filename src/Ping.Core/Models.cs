@@ -77,4 +77,6 @@ internal sealed record Packet
     public long Offset { get; init; }
     public string? Error { get; init; }
     public string? Bluetooth { get; init; }
+    /// <summary>Set while nobody is looking at the sending device, to ask for fewer check-ins. Older versions ignore it.</summary>
+    public bool Resting { get; init; }
 }
