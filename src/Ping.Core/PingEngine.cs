@@ -493,7 +493,8 @@ public sealed class PingEngine : IAsyncDisposable
         var tls = new SslStream(client.GetStream(), false, (_, cert, _, _) => cert is not null && Identity.Fingerprint(cert) == pinnedId);
         try
         {
-            await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = "Ping Device", ClientCertificates = new X509CertificateCollection { certificate! }, AllowTlsResume = false, EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13, CertificateRevocationCheckMode = X509RevocationMode.NoCheck }, ct);
+            // Android refuses to connect when this is not a valid host name. Trust comes from the pinned certificate, not from the name.
+            await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = "ping-device", ClientCertificates = new X509CertificateCollection { certificate! }, AllowTlsResume = false, EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13, CertificateRevocationCheckMode = X509RevocationMode.NoCheck }, ct);
             return tls;
         }
         catch { await tls.DisposeAsync(); throw; }

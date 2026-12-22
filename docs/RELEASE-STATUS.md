@@ -43,6 +43,15 @@ Browser inspection exercised setup, navigation, settings and pairing controls. A
 
 Use the latest `TestResults/results.json` and generated build output as the authoritative local results. Android APK packaging and Windows portable output are provided when their builds complete. No Mac binary can be built or validated from this Windows machine.
 
+## 0.2.3 changes
+
+- Smaller apps: the Android APK went from 110 MB to 18 MB and the Windows folder from 313 MB to 128 MB. Unused library code is removed, the APK is for real phones only (arm64), and unused Windows AI, search and widget parts are left out.
+- Saved chats and network messages use build-time generated serialization, so removing unused code cannot affect them.
+- Android can send again: the name used for connections contained a space, which Android rejects.
+- The chat stays visible when the phone keyboard opens.
+- Checks: 20/20 integration tests. The Windows build was driven through pairing, text and files both ways. An x64 copy of the Android build was driven on an Android 16 emulator through pairing, text both ways and receiving a file. Not tested: a real phone, sending a file from Android, scanning a real QR code, and the Android 17 permission prompt.
+- For an emulator build, add `-p:PingAndroidCpu=x64`.
+
 ## 0.2.2 changes
 
 - Android 17 asks for local network access. Without it the system blocks every connection to nearby devices.

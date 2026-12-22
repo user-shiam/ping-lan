@@ -6,13 +6,36 @@
     <OutputType>Exe</OutputType><RootNamespace>Ping.App</RootNamespace><UseMaui>true</UseMaui><SingleProject>true</SingleProject>
     <EnableDefaultCssItems>false</EnableDefaultCssItems>
     <ApplicationTitle>Ping</ApplicationTitle><ApplicationId>app.pinglan.ping</ApplicationId>
-    <ApplicationDisplayVersion>0.2.2</ApplicationDisplayVersion><ApplicationVersion>4</ApplicationVersion>
+    <ApplicationDisplayVersion>0.2.3</ApplicationDisplayVersion><ApplicationVersion>5</ApplicationVersion>
     <MauiVersion>11.0.10</MauiVersion>
     <WindowsPackageType>None</WindowsPackageType>
     <SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'maccatalyst'">17.0</SupportedOSPlatformVersion>
     <SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'android'">24.0</SupportedOSPlatformVersion>
     <SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">10.0.17763.0</SupportedOSPlatformVersion>
     <TargetPlatformMinVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">10.0.17763.0</TargetPlatformMinVersion>
+  </PropertyGroup>
+  <!-- Keep the Windows app small: unused library code removed, English system texts only. -->
+  <PropertyGroup Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows' and '$(Configuration)' == 'Release'">
+    <PublishTrimmed>true</PublishTrimmed><TrimMode>partial</TrimMode>
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <DebuggerSupport>false</DebuggerSupport>
+  </PropertyGroup>
+  <!-- Parts of the Windows App SDK that Ping never uses: AI models, machine learning, search and widgets. Keep versions in step with MauiVersion. -->
+  <ItemGroup Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">
+    <PackageReference Include="Microsoft.WindowsAppSDK.AI" Version="2.5.5" ExcludeAssets="all" PrivateAssets="all"/>
+    <PackageReference Include="Microsoft.WindowsAppSDK.ML" Version="2.1.94" ExcludeAssets="all" PrivateAssets="all"/>
+    <PackageReference Include="Microsoft.Windows.AI.MachineLearning" Version="2.1.74" ExcludeAssets="all" PrivateAssets="all"/>
+    <PackageReference Include="Microsoft.WindowsAppSDK.Search" Version="2.5.5" ExcludeAssets="all" PrivateAssets="all"/>
+    <PackageReference Include="Microsoft.WindowsAppSDK.Widgets" Version="2.0.5" ExcludeAssets="all" PrivateAssets="all"/>
+  </ItemGroup>
+  <!-- Keep the phone app small: real phones only, unused library code removed. For an emulator, pass -p:PingAndroidCpu=x64. -->
+  <PropertyGroup Condition="'$(PingBuildAndroid)' == 'true' and '$(Configuration)' == 'Release'">
+    <PingAndroidCpu Condition="'$(PingAndroidCpu)' == ''">arm64</PingAndroidCpu>
+    <RuntimeIdentifiers>android-$(PingAndroidCpu)</RuntimeIdentifiers>
+    <PublishTrimmed>true</PublishTrimmed><TrimMode>partial</TrimMode>
+    <AndroidLinkTool>r8</AndroidLinkTool>
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
   </PropertyGroup>
   <ItemGroup>
     <MauiIcon Include="Resources/AppIcon/appicon.svg" Color="#101413"/>

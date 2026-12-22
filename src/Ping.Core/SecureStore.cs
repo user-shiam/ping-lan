@@ -63,7 +63,7 @@ public sealed class EncryptedStateStore(string directory, ISecretStore secrets)
     private byte[]? key;
     private readonly SemaphoreSlim gate = new(1);
     private const string AssociatedData = "Ping.State.v1";
-    public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = false };
+    public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = false, TypeInfoResolver = PingJson.Default };
 
     public async Task<AppState> LoadAsync()
     {

@@ -1,4 +1,4 @@
-let followEnd = true, focusHandler, imageHandler, audio, seenHandler, leaveHandler, dotnet, keyHandler, clickHandler, dragHandler, dropHandler, pasteHandler, inputHandler;
+let followEnd = true, focusHandler, imageHandler, audio, seenHandler, leaveHandler, dotnet, keyHandler, clickHandler, dragHandler, dropHandler, pasteHandler, inputHandler, keyboardHandler;
 let batches = [], sending = false;
 export function initialize(reference) {
     dotnet = reference;
@@ -46,6 +46,13 @@ export function initialize(reference) {
     focusHandler = e => { const row = e.target.closest?.('.message-row'); if (row) requestAnimationFrame(() => row.querySelector('.message-actions')?.scrollIntoView({ block: 'nearest' })); };
     document.addEventListener('focusin', focusHandler);
     window.addEventListener('focus', seenHandler);
+    // A phone keyboard covers the page. Fit the app into what is left, so the chat stays in view.
+    keyboardHandler = () => {
+        const view = window.visualViewport, app = document.querySelector('.ping-app'); if (!app) return;
+        app.style.height = innerHeight - view.height > 80 && view.scale === 1 ? app.style.minHeight = view.height + 'px' : app.style.minHeight = '';
+        window.scrollTo(0, 0); const list = document.querySelector('#messages'); if (list && followEnd) list.scrollTop = list.scrollHeight;
+    };
+    window.visualViewport?.addEventListener('resize', keyboardHandler);
     document.addEventListener('dragover',dragHandler); document.addEventListener('drop',dropHandler); document.addEventListener('paste',pasteHandler); document.addEventListener('input',inputHandler);
 }
 // Settings and pairing are not places to send from, so files are ignored there.
@@ -100,4 +107,4 @@ export function chirp(kind) {
 }
 export async function copy(value) { await navigator.clipboard.writeText(value); }
 export function download(id) { const a=document.createElement('a'); a.href='/files/'+encodeURIComponent(id); a.download=''; document.body.append(a); a.click(); a.remove(); }
-export function dispose() { document.removeEventListener('keydown',keyHandler); document.removeEventListener('click',clickHandler); document.removeEventListener('dragover',dragHandler); document.removeEventListener('drop',dropHandler); document.removeEventListener('paste',pasteHandler); document.removeEventListener('input',inputHandler); window.removeEventListener('focus',seenHandler); document.removeEventListener('dragleave',leaveHandler); document.removeEventListener('load',imageHandler,true); document.removeEventListener('focusin',focusHandler); audio?.close(); audio=undefined; dotnet=null; }
+export function dispose() { window.visualViewport?.removeEventListener('resize',keyboardHandler); document.removeEventListener('keydown',keyHandler); document.removeEventListener('click',clickHandler); document.removeEventListener('dragover',dragHandler); document.removeEventListener('drop',dropHandler); document.removeEventListener('paste',pasteHandler); document.removeEventListener('input',inputHandler); window.removeEventListener('focus',seenHandler); document.removeEventListener('dragleave',leaveHandler); document.removeEventListener('load',imageHandler,true); document.removeEventListener('focusin',focusHandler); audio?.close(); audio=undefined; dotnet=null; }
