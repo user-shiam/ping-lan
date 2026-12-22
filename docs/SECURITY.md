@@ -8,7 +8,7 @@ Creating an invitation authorizes one device possessing that invitation to pair.
 
 Both sides present a certificate. An untrusted inbound certificate can complete a TLS handshake solely to submit a pairing request. The application rejects all content operations from identities absent from the trusted list. A valid invitation is consumed before trust is persisted. Reusing an invitation or using a revoked identity cannot authorize content operations. TLS resumption is disabled so identity checks occur on each connection. There is no global certificate-validation bypass or public unauthenticated content endpoint.
 
-Certificate pins intentionally replace public-CA hostname validation for this peer protocol. The certificate is self-issued and has no public hostname. Five-year certificate rotation and trust migration still need a user-facing implementation before a long-lived 1.0 release.
+Certificate pins intentionally replace public-CA hostname validation for this peer protocol. The certificate is self-issued and has no public hostname. Five-year certificate rotation and trust migration still need a user-facing implementation in a later version.
 
 ## Local data
 
@@ -33,6 +33,14 @@ Other software running as the same local user is outside this host's protection 
 ## Verification boundary
 
 The integration suite verifies functional authorization, pin-based pairing, revocation, storage correctness, framing, duplicate delivery and file integrity. These checks are not a security audit. Production release requires dependency review, protocol review, resource-exhaustion tests, signing and physical-device testing. Report issues privately to the repository owner; a public security contact has not yet been configured.
+
+## Bluetooth fallback
+
+The Bluetooth socket itself is not authenticated or encrypted by the operating system. It carries the same mutually authenticated, certificate-pinned TLS session as the network, and unknown identities are refused before any content. Pairing is refused over Bluetooth. A PC shares its Bluetooth address only with paired devices. It accepts Ping's service while Bluetooth is on, but Ping does not make the PC discoverable.
+
+## Shared from other Android apps
+
+Any Android app can open Ping with content. Nothing is sent until someone chooses a device. File paths and Ping's own storage are refused.
 
 ## Changed addresses (0.2)
 

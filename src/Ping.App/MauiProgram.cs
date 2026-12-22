@@ -14,6 +14,13 @@ public static class MauiProgram
     private static readonly string? CustomData = Environment.GetEnvironmentVariable("PING_DATA");
     public static string DataDirectory => CustomData ?? Path.Combine(FileSystem.AppDataDirectory, "Ping");
 
+    private static IFallbackLink? Fallback() =>
+#if ANDROID || WINDOWS
+        new BluetoothLink();
+#else
+        null;
+#endif
+
     public static MauiApp CreateMauiApp()
     {
         var builder = MauiApp.CreateBuilder().UseMauiApp<App>();
@@ -25,7 +32,7 @@ public static class MauiProgram
 #endif
         var port = int.TryParse(Environment.GetEnvironmentVariable("PING_PORT"), out var custom) ? custom : 47821;
         // A custom data folder keeps its own keys, so it can never replace the real device identity.
-        builder.Services.AddSingleton(new PingEngine(new EngineOptions(DataDirectory, port), CustomData is null ? new MauiSecrets() : null));
+        builder.Services.AddSingleton(new PingEngine(new EngineOptions(DataDirectory, port), CustomData is null ? new MauiSecrets() : null, Fallback()));
         builder.Services.AddMauiBlazorWebView();
         builder.Services.AddSingleton<NativeLifetime>();
         builder.Services.AddSingleton<IDeviceActions, NativeActions>();

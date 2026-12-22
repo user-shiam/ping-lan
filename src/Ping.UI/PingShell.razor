@@ -68,7 +68,7 @@
                     @foreach (var peer in state.Peers)
                     {
                         var on = Engine.IsOnline(peer.Id); var recent = state.Messages.LastOrDefault(m => m.PeerId == peer.Id);
-                        <button class="trow" role="row" data-send="@peer.Id" @key="peer.Id" @onclick="() => Select(peer.Id)"><span role="cell" class="cell-main"><DeviceTile Platform="@peer.Platform"/><strong>@peer.Name</strong></span><span role="cell"><i class="status @(on ? "online" : "")"></i>@(on ? "Online" : "Offline")</span><span role="cell" class="mono">@peer.Host:@peer.Port</span><span role="cell" class="mono">@Queued(peer.Id)</span><span role="cell" class="mono">@(recent is null ? "None" : ShortTime(recent.Created))</span></button>
+                        <button class="trow" role="row" data-send="@peer.Id" @key="peer.Id" @onclick="() => Select(peer.Id)"><span role="cell" class="cell-main"><DeviceTile Platform="@peer.Platform"/><strong>@peer.Name</strong></span><span role="cell"><i class="status @(on ? "online" : "")"></i>@StatusText(peer.Id)</span><span role="cell" class="mono">@peer.Host:@peer.Port</span><span role="cell" class="mono">@Queued(peer.Id)</span><span role="cell" class="mono">@(recent is null ? "None" : ShortTime(recent.Created))</span></button>
                     }</div>
                 }
             </section>
@@ -76,7 +76,8 @@
         else
         {
             var online = selected == "all" ? OnlineCount > 0 : Engine.IsOnline(selected!);
-            <header class="page-bar"><button class="icon-button mobile-back" title="Back to devices" @onclick="BackToList"><Icon Name="back"/></button><DeviceTile Platform="@(selected == "all" ? "group" : ActivePeer?.Platform ?? "")"/><div class="chat-title"><h1>@(selected == "all" ? "All devices" : ActivePeer?.Name)</h1><small><i class="status @(online ? "online" : "")"></i>@(selected == "all" ? $"{OnlineCount} of {state.Peers.Count} online" : online ? "Online" : "Offline. Messages will be delivered when it reconnects")</small></div><div class="page-actions"><button class="icon-button @(deviceInfo ? "on" : "")" title="Device details" aria-pressed="@(deviceInfo ? "true" : "false")" @onclick="ToggleDetails"><Icon Name="panel" Size="18"/></button></div></header>
+            <header class="page-bar"><button class="icon-button mobile-back" title="Back to devices" @onclick="BackToList"><Icon Name="back"/></button><DeviceTile Platform="@(selected == "all" ? "group" : ActivePeer?.Platform ?? "")"/><div class="chat-title"><h1>@(selected == "all" ? "All devices" : ActivePeer?.Name)</h1><small><i class="status @(online ? "online" : "")"></i>@(selected == "all" ? $"{OnlineCount} of {state.Peers.Count} online" : online ? (Engine.IsOnFallback(selected!) ? "Bluetooth. Slower, but it works without a network" : "Online") : "Offline. Messages will be delivered when it reconnects")</small></div><div class="page-actions"><button class="icon-button @(deviceInfo ? "on" : "")" title="Device details" aria-pressed="@(deviceInfo ? "true" : "false")" @onclick="ToggleDetails"><Icon Name="panel" Size="18"/></button></div></header>
+            @if (OffersBluetooth) { <div class="link-offer"><span>Not on the same network.</span><button class="secondary" @onclick="UseBluetooth">Use Bluetooth</button></div> }
             <div class="message-list" id="messages">
                 @if (!VisibleMessages.Any()) { <div class="empty"><Icon Name="chat" Size="28"/><h2>@(FiltersChat ? "No matching messages" : "No messages yet")</h2><p>@(FiltersChat ? $"Nothing in this conversation contains “{search}”." : "Type a message, or drop or paste a file.")</p></div> }
                 @{ DateOnly? previousDate = null; ChatMessage? before = null; }
@@ -117,14 +118,14 @@
             @if (ActivePeer is { } p)
             {
                 var files = state.Messages.Where(m => m.PeerId == p.Id && m.Kind == MessageKind.File && m.State == DeliveryState.Delivered).ToArray();
-                <dl><dt>Status</dt><dd><i class="status @(Engine.IsOnline(p.Id) ? "online" : "")"></i>@(Engine.IsOnline(p.Id) ? "Online" : "Offline")</dd><dt>Platform</dt><dd>@p.Platform</dd><dt>Address</dt><dd class="mono">@p.Host:@p.Port</dd>@if (p.LastSeen is { } paired) { <dt>Paired</dt><dd class="mono">@paired.ToLocalTime().ToString("dd MMM yyyy")</dd> }<dt>Messages</dt><dd class="mono">@state.Messages.Count(m => m.PeerId == p.Id)</dd><dt>Queued</dt><dd class="mono">@Queued(p.Id)</dd></dl>
+                <dl><dt>Status</dt><dd><i class="status @(Engine.IsOnline(p.Id) ? "online" : "")"></i>@StatusText(p.Id)</dd><dt>Platform</dt><dd>@p.Platform</dd><dt>Address</dt><dd class="mono">@p.Host:@p.Port</dd>@if (p.LastSeen is { } paired) { <dt>Paired</dt><dd class="mono">@paired.ToLocalTime().ToString("dd MMM yyyy")</dd> }<dt>Messages</dt><dd class="mono">@state.Messages.Count(m => m.PeerId == p.Id)</dd><dt>Queued</dt><dd class="mono">@Queued(p.Id)</dd></dl>
                 <section><label class="field-label">Name on this device<input @bind="peerAlias" @bind:event="oninput" maxlength="64"/></label>@if (!string.IsNullOrWhiteSpace(peerAlias) && peerAlias != p.Name) { <button class="secondary full" @onclick="RenamePeer">Save name</button> }</section>
                 @if (files.Length > 0) { <section><h3>Recent files</h3>@foreach (var file in files.TakeLast(4).Reverse()) { <button class="mini-file" @key="(file.Outgoing, file.Id)" @onclick="() => OpenFile(file)"><Icon Name="file" Size="16"/><span>@file.FileName</span><small class="mono">@FormatBytes(file.Size)</small></button> }</section> }
                 <section><h3>Certificate fingerprint</h3><code class="fingerprint">@Grouped(p.Id)</code><button class="secondary full" @onclick="() => Copy(p.Id)"><Icon Name="copy" Size="15"/>Copy fingerprint</button></section>
                 <section>@if (!confirmRevoke) { <button class="secondary danger full" @onclick="() => confirmRevoke = true">Unpair device</button> }
                 else { <div class="confirmation"><p>@p.Name will no longer be able to connect, and queued messages will be cancelled. This conversation is kept.</p><button class="secondary danger" @onclick="() => Revoke(p.Id)">Unpair</button><button class="secondary" @onclick="() => confirmRevoke = false">Cancel</button></div> }</section>
             }
-            else { <p class="hint">Each device receives its own encrypted copy.</p>@foreach (var member in state.Peers) { <button class="mini-file" @key="member.Id" @onclick="() => Select(member.Id)"><i class="status @(Engine.IsOnline(member.Id) ? "online" : "")"></i><span>@member.Name</span><small>@(Engine.IsOnline(member.Id) ? "Online" : "Offline")</small></button> } }
+            else { <p class="hint">Each device receives its own encrypted copy.</p>@foreach (var member in state.Peers) { <button class="mini-file" @key="member.Id" @onclick="() => Select(member.Id)"><i class="status @(Engine.IsOnline(member.Id) ? "online" : "")"></i><span>@member.Name</span><small>@StatusText(member.Id)</small></button> } }
         </div></aside>
     }
     @if (uploading && toast is null) { <div class="toast preparing" role="status"><Icon Name="file" Size="17"/><span>Preparing files…</span></div> }
@@ -175,7 +176,7 @@
             @if(confirmClear) { <div class="confirmation"><p>Remove delivered and cancelled messages from this device? Downloaded files stay where they are.</p><button class="secondary danger" @onclick="ClearHistory">Clear history</button><button class="secondary" @onclick="() => confirmClear = false">Cancel</button></div> }
             @if(diagnostics is not null) { <pre class="diagnostics">@diagnostics</pre> }
             <button class="primary full" @onclick="SaveSettings">Save changes</button>
-            <p class="about-line">Ping 0.2.3 preview</p></section></div>
+            <p class="about-line">Ping 1.0</p></section></div>
     }
     @if (quick)
     {

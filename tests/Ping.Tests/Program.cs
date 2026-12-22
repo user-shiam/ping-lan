@@ -219,6 +219,74 @@ await Test("Revoked device can no longer deliver content", async () =>
     Assert(b.Snapshot.Messages.Count==count,"Revoked device delivered content");
     Assert(a.Snapshot.Messages.Single(m=>m.Text=="must never be delivered").State!=DeliveryState.Delivered,"Unauthorized message acknowledged");
 });
+await Test("Beacons reach every private network and its gateway", () =>
+{
+    Assert(PingEngine.LastAddress(System.Net.IPAddress.Parse("192.168.43.17"),24).ToString()=="192.168.43.255","Wrong broadcast for /24");
+    Assert(PingEngine.LastAddress(System.Net.IPAddress.Parse("172.20.10.2"),28).ToString()=="172.20.10.15","Wrong broadcast for a hotspot");
+    var targets=PingEngine.BeaconTargets(); Assert(targets.Contains(System.Net.IPAddress.Broadcast) && targets.Count<=16,"General broadcast missing");
+    return Task.CompletedTask;
+});
+{
+    // A phone that can dial and a computer that can only answer, as with Bluetooth.
+    string phoneDir=Path.Combine(root,"phone"),pcDir=Path.Combine(root,"pc"); var phoneSecrets=new MemorySecrets(); var pcSecrets=new MemorySecrets(); var air=new Air();
+    PingEngine Phone()=>new(new EngineOptions(phoneDir,0,false,"127.0.0.1"),phoneSecrets,new SimulatedLink(air,null));
+    PingEngine Pc()=>new(new EngineOptions(pcDir,0,false,"127.0.0.1"),pcSecrets,new SimulatedLink(air,"A1B2C3D4E5F6"));
+    var phone=Phone(); var pc=Pc(); await phone.StartAsync(); await pc.StartAsync(); await phone.PairAsync(pc.CreateInvitation("127.0.0.1"));
+    var (phoneId,pcId)=(phone.DeviceId,pc.DeviceId);
+    await Test("The fallback address is learned from the device itself", async () =>
+    {
+        await phone.DiagnoseAsync(); await Wait(()=>phone.Snapshot.Peers.Single().Bluetooth=="A1B2C3D4E5F6");
+        Assert(pc.Snapshot.Peers.Single().Bluetooth is null && !phone.IsOnFallback(pcId) && air.Dials==0,"Fallback used while the network works");
+    });
+    // New ports on both sides: each device's saved address is now wrong, as if they had left the network.
+    async Task Separate() { await phone.DisposeAsync(); await pc.DisposeAsync(); using var x=new TcpListener(System.Net.IPAddress.Loopback,phone.Port); phone=Phone(); pc=Pc(); await phone.StartAsync(); await pc.StartAsync(); }
+    await Separate();
+    var fileBytes=RandomNumberGenerator.GetBytes(700_001);
+    await Test("Without a shared network, messages travel both ways over the fallback", async () =>
+    {
+        await phone.SendTextAsync([pcId],"from phone, no network"); await pc.SendTextAsync([phoneId],"from pc, no network");
+        await Wait(()=>pc.Snapshot.Messages.Any(m=>m.Text=="from phone, no network" && !m.Outgoing) && phone.Snapshot.Messages.Any(m=>m.Text=="from pc, no network" && !m.Outgoing),45000);
+        await Wait(()=>phone.Snapshot.Messages.Concat(pc.Snapshot.Messages).Where(m=>m.Outgoing).All(m=>m.State==DeliveryState.Delivered));
+        Assert(phone.IsOnFallback(pcId) && pc.IsOnFallback(phoneId) && phone.IsOnline(pcId) && pc.IsOnline(phoneId),"Fallback is not shown");
+    });
+    await Test("Files arrive intact both ways over the fallback", async () =>
+    {
+        await phone.QueueFileAsync([pcId],"up.bin",new MemoryStream(fileBytes)); await pc.QueueFileAsync([phoneId],"down.bin",new MemoryStream(fileBytes));
+        await Wait(()=>pc.Snapshot.Messages.Any(m=>m.FileName=="up.bin" && m.State==DeliveryState.Delivered) && phone.Snapshot.Messages.Any(m=>m.FileName=="down.bin" && m.State==DeliveryState.Delivered),45000);
+        foreach(var path in new[]{pc.Snapshot.Messages.Single(m=>m.FileName=="up.bin").LocalPath!,phone.Snapshot.Messages.Single(m=>m.FileName=="down.bin").LocalPath!}) Assert((await File.ReadAllBytesAsync(path)).SequenceEqual(fileBytes),"File differs");
+        Assert(air.MostAtOnce==1,"The link was used by two conversations at once");
+    });
+    await Test("A broken fallback connection is retried without duplicates", async () =>
+    {
+        air.CutAfter=20_000; await pc.QueueFileAsync([phoneId],"cut.bin",new MemoryStream(fileBytes));
+        await Wait(()=>air.CutAfter==0,45000); await phone.SendTextAsync([pcId],"after the cut");
+        await Wait(()=>phone.Snapshot.Messages.Any(m=>m.FileName=="cut.bin" && m.State==DeliveryState.Delivered) && pc.Snapshot.Messages.Any(m=>m.Text=="after the cut"),60000);
+        Assert(phone.Snapshot.Messages.Count(m=>m.FileName=="cut.bin")==1 && pc.Snapshot.Messages.Count(m=>m.Text=="after the cut")==1,"Duplicate after a cut");
+    });
+    await Test("Strangers cannot pair or deliver over the fallback", async () =>
+    {
+        using var cert=await Identity.LoadAsync(new MemorySecrets()); var before=pc.Snapshot;
+        var token=PingEngine.ParseInvitation(pc.CreateInvitation("127.0.0.1")).Token;
+        foreach(var packet in new[]{new Packet{Type="Pair",Token=token,Name="Stranger",Port=5000},new Packet{Type="Text",Message=new ChatMessage{Text="intruder"}},new Packet{Type="Collect"}})
+        {
+            await using var raw=await air.Dial("A1B2C3D4E5F6"); await using var tls=new SslStream(raw,false,(_,_,_,_)=>true);
+            await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions{TargetHost="ping-device",ClientCertificates=new(){cert}});
+            await Wire.WriteAsync(tls,packet,default); await ThrowsAny(()=>Wire.ReadAsync(tls,default));
+        }
+        Assert(pc.Snapshot.Peers.Count==before.Peers.Count && !pc.Snapshot.Messages.Any(m=>m.Text=="intruder"),"Stranger was accepted");
+    });
+    await Test("Devices return to the network as soon as it is back", async () =>
+    {
+        phone.AddNearbyHint(new NearbyDevice(pcId,"PC","Windows","127.0.0.1",pc.Port,DateTimeOffset.UtcNow));
+        await Wait(()=>!phone.IsOnFallback(pcId) && phone.IsOnline(pcId),30000);
+        // The computer finds the phone too, from the phone's own authenticated hello.
+        await Wait(()=>pc.Snapshot.Peers.Single().Port==phone.Port,30000);
+        var dials=air.Dials; await phone.SendTextAsync([pcId],"fast again"); await pc.SendTextAsync([phoneId],"fast too");
+        await Wait(()=>pc.Snapshot.Messages.Any(m=>m.Text=="fast again") && phone.Snapshot.Messages.Any(m=>m.Text=="fast too"),40000);
+        Assert(air.Dials==dials,"Still using the fallback");
+    });
+    await phone.DisposeAsync(); await pc.DisposeAsync();
+}
 await b.DisposeAsync();
 Directory.CreateDirectory("TestResults");
 await File.WriteAllTextAsync("TestResults/results.json",JsonSerializer.Serialize(results.Select(r=>new {name=r.Name,passed=r.Passed,error=r.Error}),new JsonSerializerOptions { WriteIndented=true }));
@@ -239,4 +307,33 @@ sealed class MemorySecrets:ISecretStore
     private readonly Dictionary<string,byte[]> values=[];
     public Task<byte[]?> ReadAsync(string name)=>Task.FromResult(values.GetValueOrDefault(name));
     public Task WriteAsync(string name,byte[] value) { values[name]=value; return Task.CompletedTask; }
+}
+sealed class Air
+{
+    public readonly Dictionary<string,Func<Stream,Task>> Listening=[]; public int Dials,MostAtOnce,CutAfter; private int active;
+    public async Task<Stream> Dial(string address)
+    {
+        Func<Stream,Task>? accept; lock(Listening) if(!Listening.TryGetValue(address,out accept)) throw new IOException("Out of range");
+        using var listener=new TcpListener(System.Net.IPAddress.Loopback,0); listener.Start(); var near=new TcpClient(); var pending=listener.AcceptTcpClientAsync(); await near.ConnectAsync((System.Net.IPEndPoint)listener.LocalEndpoint); var far=await pending;
+        Interlocked.Increment(ref Dials); MostAtOnce=Math.Max(MostAtOnce,Interlocked.Increment(ref active)); _=accept(far.GetStream());
+        return new Cut(this,near.GetStream(),()=>{ Interlocked.Decrement(ref active); near.Dispose(); });
+    }
+    // Ends the connection part way through, as walking out of range does.
+    private sealed class Cut(Air air,Stream inner,Action closed):Stream
+    {
+        private int read,done;
+        public override bool CanRead=>true; public override bool CanWrite=>true; public override bool CanSeek=>false; public override long Length=>0; public override long Position{get=>0;set{}}
+        public override void Flush(){} public override long Seek(long o,SeekOrigin s)=>0; public override void SetLength(long v){}
+        public override int Read(byte[] b,int o,int c)=>inner.Read(b,o,c); public override void Write(byte[] b,int o,int c)=>inner.Write(b,o,c);
+        public override async ValueTask<int> ReadAsync(Memory<byte> b,CancellationToken ct=default) { var n=await inner.ReadAsync(b,ct); read+=n; if(air.CutAfter>0 && read>air.CutAfter) { air.CutAfter=0; Dispose(); throw new IOException("Out of range"); } return n; }
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> b,CancellationToken ct=default)=>inner.WriteAsync(b,ct);
+        protected override void Dispose(bool d) { if(Interlocked.Exchange(ref done,1)==0) closed(); base.Dispose(d); }
+    }
+}
+sealed class SimulatedLink(Air air,string? address):IFallbackLink
+{
+    public string? Address=>address; public bool CanDial=>address is null;
+    public Task StartAsync(Func<Stream,Task> accept,CancellationToken ct) { if(address is not null) lock(air.Listening) air.Listening[address]=accept; return Task.CompletedTask; }
+    public Task<Stream> ConnectAsync(string to,CancellationToken ct)=>air.Dial(to);
+    public ValueTask DisposeAsync() { if(address is not null) lock(air.Listening) air.Listening.Remove(address); return ValueTask.CompletedTask; }
 }

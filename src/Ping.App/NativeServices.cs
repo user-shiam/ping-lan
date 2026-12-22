@@ -20,6 +20,12 @@ public sealed class NativeActions(NativeLifetime lifetime) : IDeviceActions
     public string? BackgroundStatus => lifetime.Status;
     public event Action? QuickPingRequested { add => lifetime.QuickPingRequested += value; remove => lifetime.QuickPingRequested -= value; }
     public bool TakePendingQuickPing() => lifetime.TakePendingQuickPing();
+    public event Action? ShareReceived { add => ShareInbox.Arrived += value; remove => ShareInbox.Arrived -= value; }
+    public SharedItems? TakeShared() => ShareInbox.Take();
+#if ANDROID
+    public bool NeedsBluetooth => BluetoothLink.NeedsAttention;
+    public Task TurnOnBluetoothAsync() => BluetoothLink.TurnOnAsync();
+#endif
     public Task HideWindowAsync() { lifetime.Hide(); return Task.CompletedTask; }
     public Task QuitAsync() { lifetime.Quit(); return Task.CompletedTask; }
     public async Task<string?> ScanQrAsync()

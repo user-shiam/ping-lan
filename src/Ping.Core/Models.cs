@@ -11,6 +11,8 @@ public sealed record Peer
     public string Host { get; set; } = "";
     public int Port { get; set; }
     public DateTimeOffset? LastSeen { get; set; }
+    /// <summary>Learned from the device itself over an authenticated connection.</summary>
+    public string? Bluetooth { get; set; }
 }
 
 public sealed record ChatMessage
@@ -74,4 +76,5 @@ internal sealed record Packet
     public ChatMessage? Message { get; init; }
     public long Offset { get; init; }
     public string? Error { get; init; }
+    public string? Bluetooth { get; init; }
 }

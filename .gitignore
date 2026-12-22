@@ -15,3 +15,6 @@ TestResults/
 *.mobileprovision
 *.binlog
 .DS_Store
+*.exe
+*.apk
+*.aab

@@ -11,6 +11,11 @@ public interface IDeviceActions
     string BackgroundDescription => "";
     string? BackgroundStatus => null;
     event Action? QuickPingRequested { add { } remove { } }
+    event Action? ShareReceived { add { } remove { } }
+    SharedItems? TakeShared() => null;
+    /// <summary>True when Bluetooth could reach a nearby computer, but is off or not allowed yet.</summary>
+    bool NeedsBluetooth => false;
+    Task TurnOnBluetoothAsync() => Task.CompletedTask;
     Task<string?> ScanQrAsync() => Task.FromResult<string?>(null);
     bool TakePendingQuickPing() => false;
     Task HideWindowAsync() => Task.CompletedTask;

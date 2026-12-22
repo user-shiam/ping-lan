@@ -52,6 +52,8 @@ public partial class PingShell
             onboardName = DeviceActions.SuggestedName ?? state.Settings.DeviceName;
             DeviceActions.QuickPingRequested += OnQuickPingRequested;
             if (DeviceActions.TakePendingQuickPing()) OpenQuick();
+            DeviceActions.ShareReceived += OnShareReceived;
+            await ShowShared();
         }
         catch (Exception ex) { fatal = ex.Message; }
     }
@@ -98,6 +100,18 @@ public partial class PingShell
         });
     }
     private void OnQuickPingRequested() { if (!disposed) _ = InvokeAsync(() => { OpenQuick(); StateHasChanged(); }); }
+    private void OnShareReceived() { if (!disposed) _ = InvokeAsync(async () => { await ShowShared(); StateHasChanged(); }); }
+    // Another app can open Ping with anything it likes, so a share always waits for someone to pick the device.
+    private async Task ShowShared()
+    {
+        if (DeviceActions.TakeShared() is not { } shared) return;
+        if (state.Peers.Count == 0) { ShowToast("Add a device first, then share again.", true); return; }
+        if (forwarding is not null) { forwarding = null; quickText = ""; }
+        await DropPending();
+        pendingFiles = shared.Files;
+        if (!string.IsNullOrWhiteSpace(shared.Text)) quickText = shared.Text;
+        ShowQuick();
+    }
     private async Task<bool> PageVisible() { try { return module is null || await module.InvokeAsync<bool>("isVisible"); } catch (Exception ex) when (ex is JSException or JSDisconnectedException) { return true; } }
     private async Task Chirp(string kind) { if (module is null || !state.Settings.Sounds) return; try { await module.InvokeVoidAsync("chirp", kind); } catch (Exception ex) when (ex is JSException or JSDisconnectedException) { } }
     private void ShowToast(string text, bool problem = false)
@@ -235,7 +249,7 @@ public partial class PingShell
     private async Task SendFiles(string destination, IReadOnlyList<IBrowserFile> files)
     {
         uploading = true; StateHasChanged();
-        try { await Run(async () => { foreach (var file in files) { await using var stream = file.OpenReadStream(long.MaxValue); await Engine.QueueFileAsync(Destinations(destination), file.Name, stream); } await Sent(destination); ConfirmSent(destination); }); }
+        try { await Run(async () => { foreach (var file in files) { await using var stream = file is SharedFile shared ? await Task.Run(() => shared.OpenReadStream()) : file.OpenReadStream(long.MaxValue); await Engine.QueueFileAsync(Destinations(destination), file.Name, stream); } await Sent(destination); ConfirmSent(destination); }); }
         finally { uploading = false; await FilesDone(); }
     }
     private async Task Copy(string text) => await Run(async () => { if(DeviceActions.IsNative) await DeviceActions.CopyAsync(text); else if(module is not null) { try { await module.InvokeVoidAsync("copy", text); } catch(JSException) { throw new InvalidOperationException("The browser blocked copying. Select the text and copy it yourself."); } } }, "Copied.");
@@ -257,6 +271,9 @@ public partial class PingShell
     private string ReplyPreview(string id) { var m = state.Messages.FirstOrDefault(m => m.Id == id); return m is null ? "Earlier message" : m.Text[..Math.Min(80, m.Text.Length)]; }
     private string PeerName(string id) => state.Peers.FirstOrDefault(p => p.Id == id)?.Name ?? "Removed device";
     private string PeerLabel(string id) => id == "all" ? "all devices" : PeerName(id);
+    private string StatusText(string id) => !Engine.IsOnline(id) ? "Offline" : Engine.IsOnFallback(id) ? "Bluetooth" : "Online";
+    private bool OffersBluetooth => ActivePeer is { Bluetooth: not null } peer && !Engine.IsOnline(peer.Id) && DeviceActions.NeedsBluetooth;
+    private async Task UseBluetooth() => await Run(async () => { await DeviceActions.TurnOnBluetoothAsync(); Engine.RetryFallback(); });
     private string RowSummary(Peer peer, ChatMessage? last) => last is null ? (Engine.IsOnline(peer.Id) ? "No messages yet" : "Offline") : (last.Outgoing ? "You: " : "") + last.Text;
     private string StateLabel(ChatMessage message) => message.State switch { DeliveryState.Pending => Engine.IsOnline(message.PeerId) ? "Queued" : "Queued until online", DeliveryState.Sending => message.Outgoing ? "Sending" : "Receiving", DeliveryState.Paused => message.Outgoing ? "Paused" : "Interrupted, will resume", DeliveryState.Cancelled => "Cancelled", DeliveryState.Failed => "Didn’t send", _ => "Delivered" };
     private int Queued(string id) => state.Messages.Count(m => m.PeerId == id && m.Outgoing && m.State is (DeliveryState.Pending or DeliveryState.Sending));
@@ -272,7 +289,7 @@ public partial class PingShell
     public static string FormatBytes(long bytes) { string[] units = ["B", "KB", "MB", "GB", "TB"]; double value = bytes; var i = 0; while(value >= 1024 && i < units.Length - 1) { value /= 1024; i++; } return $"{value:0.#} {units[i]}"; }
     public async ValueTask DisposeAsync()
     {
-        disposed = true; invitationTimer?.Dispose(); DeviceActions.QuickPingRequested -= OnQuickPingRequested; Engine.Changed -= OnEngineChanged; Engine.MessageReceived -= OnMessageReceived;
+        disposed = true; invitationTimer?.Dispose(); DeviceActions.QuickPingRequested -= OnQuickPingRequested; DeviceActions.ShareReceived -= OnShareReceived; Engine.Changed -= OnEngineChanged; Engine.MessageReceived -= OnMessageReceived;
         if(module is not null) { try { await module.InvokeVoidAsync("dispose"); await module.DisposeAsync(); } catch(JSDisconnectedException) { } }
         reference?.Dispose();
     }

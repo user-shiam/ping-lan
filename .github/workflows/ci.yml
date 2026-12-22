@@ -27,6 +27,12 @@ jobs:
       - run: dotnet workload install maui-windows
       - run: ./scripts/Publish-Ping.ps1 -Platform Windows
         shell: pwsh
+      - run: ./scripts/Build-Installer.ps1
+        shell: pwsh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ping-windows-setup
+          path: artifacts/Ping-*-setup.exe
       - uses: actions/upload-artifact@v4
         with:
           name: Ping-windows-preview

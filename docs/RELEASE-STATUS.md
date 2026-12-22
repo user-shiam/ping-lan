@@ -1,6 +1,6 @@
-# Ping 0.2 preview status
+# Ping 1.0 status
 
-The original conversation describes a broad 1.0 product and later features. This implementation supplies a working engine and shared native UI. It is not a claim that every blueprint item is finished.
+What 1.0 does, how it was checked, and what it leaves out.
 
 ## Implemented
 
@@ -10,7 +10,9 @@ The original conversation describes a broad 1.0 product and later features. This
 - Two-pane desktop layout, single-pane mobile layout, light/dark/system appearance, reduced-motion support and optional synthesised sounds.
 - Persistent unread markers, separate drafts per chat, large emoji, clickable http/https links and automatic return to the newest message.
 - Windows tray icon with unread badge, close-to-tray, single running copy, global Ctrl+Shift+Space Quick Ping and notifications while Ping is not focused.
-- Android camera scanning of pairing invitations. Compiled only; not yet run on a device.
+- Android camera scanning of pairing invitations, and Ping in the Share menu of other apps.
+- Fallbacks without a shared network: phone hotspots, then Bluetooth between Android and Windows.
+- Windows setup file with a Start menu entry, updates and uninstall.
 - Recovery when a paired device changes IP address, using discovery as a hint and the pinned certificate as proof.
 - First-run device naming, trusted-device list, online indicators, display aliases and revocation.
 - Expiring single-use invitation pairing, QR invitation generation and pasted invitation entry.
@@ -21,18 +23,19 @@ The original conversation describes a broad 1.0 product and later features. This
 - Raster image previews, received-file library, native file opening and folder opening, configurable download location and duplicate filename isolation.
 - Send dialog on Ctrl+Shift+Space; native clipboard copy; in-app arrival notifications with optional previews.
 - Encrypted local metadata, native secure storage, bounded framing and connection concurrency, loopback-only development host.
-- Build/publish scripts, integration runner and a Windows CI artifact workflow. The CI definition is supplied; it has not been run on a remote repository.
+- Build/publish scripts, integration runner and a Windows CI artifact workflow. It runs on GitHub for every push.
 
-## Remaining before 1.0
+## Not in 1.0
 
 - Physical Android and Mac interoperability, long-running foreground/background behavior and lifecycle recovery tests.
-- Android system Share target and a user-controlled foreground connection service. Android does not keep connections alive in the background yet.
+- A foreground service on Android. Ping receives there only while it is running, so keep it open when expecting something.
+- Bluetooth on macOS, between two phones, or between two computers.
 - Windows startup registration and Explorer context menu; macOS menu bar, global shortcut and Share integration.
 - Clickable notifications, Android and macOS notifications, read receipts, editing sent messages, Markdown rendering and syntax-colored code blocks.
 - Directory transfer, video/PDF previews, file/storage cleanup controls and per-peer quotas.
 - mDNS/DNS-SD, IPv6 discovery and more thorough compatibility negotiation.
-- SQLite/SQLCipher persistence from the original proposal. This preview uses an AES-GCM encrypted JSON snapshot; history operations currently rewrite the snapshot and are unsuitable for unbounded history sizes.
-- Local biometric/app lock, certificate rotation, optional encrypted attachments, release signing, installers, Mac notarization and store submission.
+- SQLite/SQLCipher persistence from the original proposal. Ping uses an AES-GCM encrypted JSON snapshot; history operations currently rewrite the snapshot and are unsuitable for unbounded history sizes.
+- Local biometric/app lock, certificate rotation, optional encrypted attachments, code signing, Mac notarization and store submission.
 - Accessibility/contrast audit, automated browser/component coverage, high-volume and multi-device performance testing.
 
 ## Validation
@@ -43,6 +46,23 @@ Browser inspection exercised setup, navigation, settings and pairing controls. A
 
 Use the latest `TestResults/results.json` and generated build output as the authoritative local results. Android APK packaging and Windows portable output are provided when their builds complete. No Mac binary can be built or validated from this Windows machine.
 
+## 1.0 changes
+
+- Bluetooth as the last fallback. The phone learns the PC's address over the encrypted connection, then dials it when no network works. The PC's messages are collected on the same connection. The same certificate pinning applies, and pairing over Bluetooth is refused.
+- Beacons go to every private network and its gateway, so a computer on a phone's hotspot finds the phone. An authenticated hello also updates the other side's address.
+- 27/27 integration tests, 7 of them new. They use a simulated link: both directions, files, a cut connection, strangers, and returning to the network.
+- Windows: the Bluetooth service starts on a real adapter. Pairing, text and files were driven through the finished app. The setup file passed install, update and uninstall checks.
+- Android emulator: sharing two photos, the Bluetooth offer and permission, and dialling the learned address. No computer could answer there.
+- The APK is signed with a development key, and the setup file is not signed.
+- **Not tested: a real Bluetooth connection between a phone and a PC, a real phone hotspot, a physical phone, and any Mac.**
+
+## 0.2.4 changes
+
+- Android: Ping is in the Share menu of other apps, for one file, several files, or text and links. Sharing always asks which device to send to, because any app can open Ping this way.
+- Shared file paths and Ping's own storage are refused, so another app cannot use sharing to pull out private data. File names Windows does not allow are cleaned up.
+- The phone keyboard no longer covers the device list.
+- Checked on an Android 16 emulator: two photos shared from the Files app arrived identical, a link shared while Ping was closed arrived, and private file addresses were ignored. Not tested on a real phone.
+
 ## 0.2.3 changes
 
 - Smaller apps: the Android APK went from 110 MB to 18 MB and the Windows folder from 313 MB to 128 MB. Unused library code is removed, the APK is for real phones only (arm64), and unused Windows AI, search and widget parts are left out.
@@ -50,6 +70,7 @@ Use the latest `TestResults/results.json` and generated build output as the auth
 - Android can send again: the name used for connections contained a space, which Android rejects.
 - The chat stays visible when the phone keyboard opens.
 - Checks: 20/20 integration tests. The Windows build was driven through pairing, text and files both ways. An x64 copy of the Android build was driven on an Android 16 emulator through pairing, text both ways and receiving a file. Not tested: a real phone, sending a file from Android, scanning a real QR code, and the Android 17 permission prompt.
+- Windows setup file. Checked on Windows 11: install, Start menu entry, update while Ping is open, uninstall, and refusing a folder that holds other files. It is not code-signed, so Windows may warn before it runs.
 - For an emulator build, add `-p:PingAndroidCpu=x64`.
 
 ## 0.2.2 changes

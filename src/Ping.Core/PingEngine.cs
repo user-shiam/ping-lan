@@ -38,8 +38,15 @@ public sealed class PingEngine : IAsyncDisposable
     private int disposed;
     private int handlerId;
 
-    public PingEngine(EngineOptions options, ISecretStore? secrets = null)
+    private readonly IFallbackLink? fallback;
+    // A Bluetooth link carries one conversation at a time.
+    private readonly SemaphoreSlim fallbackGate = new(1);
+    private volatile string? fallbackPeer;
+    private readonly ConcurrentDictionary<string, DateTimeOffset> onFallback = new(), fallbackRetries = new();
+
+    public PingEngine(EngineOptions options, ISecretStore? secrets = null, IFallbackLink? fallback = null)
     {
+        this.fallback = fallback;
         this.options = options;
         this.secrets = secrets ?? new PlatformSecretStore(options.DataDirectory);
         store = new EncryptedStateStore(options.DataDirectory, this.secrets);
@@ -55,6 +62,8 @@ public sealed class PingEngine : IAsyncDisposable
     public IReadOnlyCollection<NearbyDevice> Nearby => nearby.Values.Where(x => x.Seen > DateTimeOffset.UtcNow.AddSeconds(-20)).ToArray();
     public IReadOnlyDictionary<string, TransferProgress> Progress => progress;
     public bool IsOnline(string id) => online.TryGetValue(id, out var seen) && seen > DateTimeOffset.UtcNow.AddSeconds(-20);
+    /// <summary>True while a device is reachable only over the fallback link.</summary>
+    public bool IsOnFallback(string id) => onFallback.TryGetValue(id, out var seen) && seen > DateTimeOffset.UtcNow.AddSeconds(-25);
     public AppState Snapshot { get { lock (stateLock) return Clone(state); } }
     private static AppState Clone(AppState value) => JsonSerializer.Deserialize<AppState>(JsonSerializer.SerializeToUtf8Bytes(value, EncryptedStateStore.Json), EncryptedStateStore.Json)!;
     private Peer? FindPeer(string id) { lock (stateLock) return state.Peers.FirstOrDefault(x => x.Id == id) is { } p ? p with { } : null; }
@@ -78,6 +87,7 @@ public sealed class PingEngine : IAsyncDisposable
             started = true;
             acceptLoop = AcceptAsync(lifetime.Token);
             queueLoop = ProcessQueueAsync(lifetime.Token);
+            if (fallback is not null) _ = fallback.StartAsync(stream => Track(HandleClientAsync(stream, null, lifetime.Token)), lifetime.Token);
             if (options.Discovery) discoveryLoop = DiscoverAsync(lifetime.Token);
             Notify();
         }
@@ -140,7 +150,7 @@ public sealed class PingEngine : IAsyncDisposable
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct, lifetime.Token); timeout.CancelAfter(TimeSpan.FromSeconds(15));
         var peer = new Peer { Id = pair.Fingerprint, Host = pair.Host, Port = pair.Port, Name = pair.Name };
         using var client = await ConnectAsync(peer, timeout.Token);
-        await using var tls = await ClientTlsAsync(client, peer.Id, timeout.Token);
+        await using var tls = await ClientTlsAsync(client.GetStream(), peer.Id, timeout.Token);
         await Wire.WriteAsync(tls, new Packet { Type = "Pair", Token = pair.Token, Name = Snapshot.Settings.DeviceName, Platform = Platform, Port = Port }, timeout.Token);
         var response = await Wire.ReadAsync(tls, timeout.Token);
         EnsureAck(response);
@@ -239,21 +249,32 @@ public sealed class PingEngine : IAsyncDisposable
                 continue;
             }
             if (!await connections.WaitAsync(0, ct)) { client.Dispose(); continue; }
-            var id = Interlocked.Increment(ref handlerId);
-            var task = HandleClientAsync(client, ct);
-            handlers[id] = task;
-            _ = task.ContinueWith(_ => { handlers.TryRemove(id, out var ignored); connections.Release(); }, TaskScheduler.Default);
+            _ = Track(HandleSocketAsync(client, ct));
         }
     }
-
-    private async Task HandleClientAsync(TcpClient client, CancellationToken ct)
+    private async Task HandleSocketAsync(TcpClient client, CancellationToken ct)
     {
-        using (client)
+        try { using (client) await HandleClientAsync(client.GetStream(), client.Client.RemoteEndPoint as IPEndPoint, ct); }
+        catch (Exception ex) when (ex is InvalidOperationException or SocketException) { }
+        finally { connections.Release(); }
+    }
+    private Task Track(Task task)
+    {
+        var id = Interlocked.Increment(ref handlerId);
+        handlers[id] = task;
+        _ = task.ContinueWith(_ => handlers.TryRemove(id, out var ignored), TaskScheduler.Default);
+        return task;
+    }
+
+    /// <summary>Serves one incoming connection. <paramref name="from"/> is null when it arrived over the fallback link.</summary>
+    private async Task HandleClientAsync(Stream client, IPEndPoint? from, CancellationToken ct)
+    {
+        await using (client)
         using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct))
         {
             timeout.CancelAfter(TimeSpan.FromSeconds(20));
             string? remoteId = null;
-            await using var tls = new SslStream(client.GetStream(), false, (_, cert, _, _) =>
+            await using var tls = new SslStream(client, false, (_, cert, _, _) =>
             {
                 if (cert is null) return false;
                 remoteId = Identity.Fingerprint(cert);
@@ -267,13 +288,14 @@ public sealed class PingEngine : IAsyncDisposable
                 var packet = await Wire.ReadAsync(tls, timeout.Token);
                 if (packet.Type == "Pair")
                 {
+                    if (from is null) throw new AuthenticationException("Pairing needs a shared network.");
                     lock (invitationLock)
                     {
                         if (invitation is null || invitation.Expires < DateTimeOffset.UtcNow || packet.Token is null || !CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(invitation.Token), Encoding.UTF8.GetBytes(packet.Token))) throw new AuthenticationException("Invitation is invalid or expired.");
                         if (packet.Port is < 1 or > 65535 || string.IsNullOrWhiteSpace(packet.Name) || packet.Name.Length > 64) throw new InvalidDataException("Invalid device details.");
                         invitation = null;
                     }
-                    var peer = new Peer { Id = remoteId, Name = packet.Name!, Platform = (packet.Platform ?? "Device")[..Math.Min(packet.Platform?.Length ?? 6, 32)], Host = ((IPEndPoint)client.Client.RemoteEndPoint!).Address.ToString(), Port = packet.Port, LastSeen = DateTimeOffset.UtcNow };
+                    var peer = new Peer { Id = remoteId, Name = packet.Name!, Platform = (packet.Platform ?? "Device")[..Math.Min(packet.Platform?.Length ?? 6, 32)], Host = from.Address.ToString(), Port = packet.Port, LastSeen = DateTimeOffset.UtcNow };
                     await MutateAsync(s => { s.Peers.RemoveAll(p => p.Id == peer.Id); s.Peers.Add(peer); });
                     online[remoteId] = DateTimeOffset.UtcNow;
                     await Wire.WriteAsync(tls, new Packet { Type = "Ack", Name = Snapshot.Settings.DeviceName, Platform = Platform }, timeout.Token);
@@ -281,11 +303,38 @@ public sealed class PingEngine : IAsyncDisposable
                 }
                 if (FindPeer(remoteId) is null) throw new AuthenticationException("This device is not paired.");
                 online[remoteId] = DateTimeOffset.UtcNow;
+                if (from is null) onFallback[remoteId] = DateTimeOffset.UtcNow;
                 switch (packet.Type)
                 {
                     case "Hello":
-                        await Wire.WriteAsync(tls, new Packet { Type = "Ack", Name = Snapshot.Settings.DeviceName }, timeout.Token);
+                        // The caller proved who it is, so its address is a better hint than any broadcast. On a hotspot it may be the only one.
+                        if (from is not null && packet.Port is > 0 and <= 65535) nearby[remoteId] = new NearbyDevice(remoteId, FindPeer(remoteId)?.Name ?? "", "", from.Address.ToString(), packet.Port, DateTimeOffset.UtcNow);
+                        await LearnAsync(remoteId, packet.Bluetooth);
+                        await Wire.WriteAsync(tls, new Packet { Type = "Ack", Name = Snapshot.Settings.DeviceName, Bluetooth = fallback?.Address }, timeout.Token);
                         break;
+                    case "Collect":
+                        timeout.CancelAfter(Timeout.InfiniteTimeSpan);
+                        while (ClaimFor(remoteId, ct) is { } next) if (!await SendQueuedAsync(next.Message, next.Cancel, tls)) return;
+                        timeout.CancelAfter(TimeSpan.FromSeconds(20));
+                        await Wire.WriteAsync(tls, new Packet { Type = "Ack" }, timeout.Token);
+                        break;
+                    default: await ReceiveAsync(tls, packet, remoteId, timeout); break;
+                }
+                Notify();
+            }
+            catch (Exception ex) when (ex is IOException or SocketException or AuthenticationException or OperationCanceledException or InvalidDataException or CryptographicException or JsonException or UnauthorizedAccessException or ArgumentException)
+            {
+                // Never echo raw internal errors, file paths, tokens, or content to a peer.
+                NetworkError = "Incoming connection: " + ex.GetType().Name + ". Check pairing, connectivity and device clocks.";
+                DiagnosticError?.Invoke(ex);
+            }
+        }
+    }
+
+    private async Task ReceiveAsync(SslStream tls, Packet packet, string remoteId, CancellationTokenSource timeout)
+    {
+                switch (packet.Type)
+                {
                     case "Text":
                         if (packet.Message is not { } m || m.Kind is not (MessageKind.Text or MessageKind.Code) || m.Text is null || Encoding.UTF8.GetByteCount(m.Text) > 262144) throw new InvalidDataException("Invalid message.");
                         ValidateMessageId(m.Id);
@@ -300,15 +349,6 @@ public sealed class PingEngine : IAsyncDisposable
                         break;
                     default: throw new InvalidDataException("Unsupported operation.");
                 }
-                Notify();
-            }
-            catch (Exception ex) when (ex is IOException or SocketException or AuthenticationException or OperationCanceledException or InvalidDataException or CryptographicException or JsonException or UnauthorizedAccessException or ArgumentException)
-            {
-                // Never echo raw internal errors, file paths, tokens, or content to a peer.
-                NetworkError = "Incoming connection: " + ex.GetType().Name + ". Check pairing, connectivity and device clocks.";
-                DiagnosticError?.Invoke(ex);
-            }
-        }
     }
 
     private async Task ReceiveFileAsync(SslStream tls, ChatMessage offered, string peerId, CancellationTokenSource timeout)
@@ -381,6 +421,8 @@ public sealed class PingEngine : IAsyncDisposable
                 {
                     if (retries.TryGetValue(message.Id, out var next) && next > DateTimeOffset.UtcNow) continue;
                     if (FindPeer(message.PeerId) is null || sends.ContainsKey(message.Id)) continue;
+                    // This device cannot dial, so the other one collects the message on its next visit.
+                    if (IsOnFallback(message.PeerId) && fallback?.CanDial != true) continue;
                     // Bound concurrent transfers; text for another device can still proceed.
                     if (sends.Count >= 2) break;
                     var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -399,15 +441,27 @@ public sealed class PingEngine : IAsyncDisposable
         catch (OperationCanceledException) { }
     }
 
-    private async Task SendQueuedAsync(ChatMessage message, CancellationTokenSource cancel)
+    private (ChatMessage Message, CancellationTokenSource Cancel)? ClaimFor(string peerId, CancellationToken ct)
+    {
+        foreach (var message in Snapshot.Messages.Where(m => m.Outgoing && m.PeerId == peerId && m.State is DeliveryState.Pending or DeliveryState.Failed))
+        {
+            var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            if (sends.TryAdd(message.Id, cancel)) return (message, cancel);
+            cancel.Dispose();
+        }
+        return null;
+    }
+
+    /// <summary>Sends one message on its own connection, or on <paramref name="open"/> when the other device came to collect.</summary>
+    private async Task<bool> SendQueuedAsync(ChatMessage message, CancellationTokenSource cancel, SslStream? open = null)
     {
         try
         {
             await MutateAsync(s => { var m = s.Messages.FirstOrDefault(x => x.Id == message.Id); if (m is null || m.State is not (DeliveryState.Pending or DeliveryState.Failed)) throw new OperationCanceledException(); m.State = DeliveryState.Sending; m.Error = null; });
             var peer = FindPeer(message.PeerId) ?? throw new AuthenticationException("Device was removed.");
             cancel.CancelAfter(TimeSpan.FromSeconds(20));
-            using var client = await ConnectAsync(peer, cancel.Token);
-            await using var tls = await ClientTlsAsync(client, peer.Id, cancel.Token);
+            await using var own = open is null ? await OpenAsync(peer, cancel.Token) : null;
+            var tls = open ?? own!;
             var wireMessage = message with { LocalPath = null, Error = null, PeerId = "", Pinned = false };
             await Wire.WriteAsync(tls, new Packet { Type = message.Kind == MessageKind.File ? "File" : "Text", Message = wireMessage }, cancel.Token);
             var response = await Wire.ReadAsync(tls, cancel.Token);
@@ -430,12 +484,14 @@ public sealed class PingEngine : IAsyncDisposable
             if (response.Type != "Complete") EnsureAck(response);
             await MutateAsync(s => { var m = s.Messages.FirstOrDefault(x => x.Id == message.Id); if (m is not null && m.State == DeliveryState.Sending) { m.State = DeliveryState.Delivered; m.Error = null; } });
             online[peer.Id] = DateTimeOffset.UtcNow;
+            return true;
         }
         catch (Exception ex) when (ex is IOException or SocketException or AuthenticationException or OperationCanceledException or InvalidDataException or UnauthorizedAccessException)
         {
             DiagnosticError?.Invoke(ex);
             retries[message.Id] = DateTimeOffset.UtcNow.AddSeconds(5);
             await MutateAsync(s => { var m = s.Messages.FirstOrDefault(x => x.Id == message.Id); if (m is not null && m.State == DeliveryState.Sending) { m.State = DeliveryState.Pending; m.Error = "Waiting for device. Ping will retry automatically."; } });
+            return false;
         }
         finally { sends.TryRemove(message.Id, out _); progress.TryRemove(message.Id, out _); cancel.Dispose(); Notify(); }
     }
@@ -446,10 +502,14 @@ public sealed class PingEngine : IAsyncDisposable
         try
         {
             using var client = await ConnectAsync(peer, timeout.Token);
-            await using var tls = await ClientTlsAsync(client, peer.Id, timeout.Token);
-            await Wire.WriteAsync(tls, new Packet { Type = "Hello" }, timeout.Token);
-            EnsureAck(await Wire.ReadAsync(tls, timeout.Token));
+            await using var tls = await ClientTlsAsync(client.GetStream(), peer.Id, timeout.Token);
+            await Wire.WriteAsync(tls, new Packet { Type = "Hello", Port = Port, Bluetooth = fallback?.Address }, timeout.Token);
+            var answer = await Wire.ReadAsync(tls, timeout.Token);
+            EnsureAck(answer);
             online[peer.Id] = DateTimeOffset.UtcNow;
+            // Back on a shared network, which is always faster.
+            if (onFallback.TryRemove(peer.Id, out _)) ClearRetries(peer.Id);
+            await LearnAsync(peer.Id, answer.Bluetooth);
             return true;
         }
         catch (Exception ex) when (ex is SocketException or IOException or AuthenticationException or OperationCanceledException) { return false; }
@@ -461,17 +521,84 @@ public sealed class PingEngine : IAsyncDisposable
     private async Task RefreshPeerAsync(Peer peer, CancellationToken ct)
     {
         if (await ProbeAsync(peer, ct)) return;
-        if (!nearby.TryGetValue(peer.Id, out var hint) || (hint.Host == peer.Host && hint.Port == peer.Port)) return;
-        if (!await ProbeAsync(peer with { Host = hint.Host, Port = hint.Port }, ct)) return;
+        if (!nearby.TryGetValue(peer.Id, out var hint) || (hint.Host == peer.Host && hint.Port == peer.Port) || !await ProbeAsync(peer with { Host = hint.Host, Port = hint.Port }, ct))
+        {
+            VisitOverFallback(peer, ct);
+            return;
+        }
         await MutateAsync(s => { if (s.Peers.FirstOrDefault(p => p.Id == peer.Id) is { } saved) { saved.Host = hint.Host; saved.Port = hint.Port; } });
-        foreach (var message in Snapshot.Messages.Where(m => m.PeerId == peer.Id)) retries.TryRemove(message.Id, out _);
+        ClearRetries(peer.Id);
+    }
+    private void ClearRetries(string peerId) { foreach (var message in Snapshot.Messages.Where(m => m.PeerId == peerId)) retries.TryRemove(message.Id, out _); }
+
+    private Task LearnAsync(string id, string? bluetooth)
+    {
+        if (bluetooth is null || bluetooth.Length != 12 || !bluetooth.All(Uri.IsHexDigit) || FindPeer(id) is not { } peer || peer.Bluetooth == bluetooth) return Task.CompletedTask;
+        return MutateAsync(s => { if (s.Peers.FirstOrDefault(p => p.Id == id) is { } saved) saved.Bluetooth = bluetooth; });
+    }
+
+    /// <summary>Last resort: tells the device we are here and collects what it has for us. Runs beside the queue, since a file can take minutes.</summary>
+    private void VisitOverFallback(Peer peer, CancellationToken ct)
+    {
+        if (fallback is not { CanDial: true } || peer.Bluetooth is null) return;
+        // A transfer that is still running shows the device is there.
+        if (fallbackPeer == peer.Id && IsOnFallback(peer.Id)) { online[peer.Id] = onFallback[peer.Id] = DateTimeOffset.UtcNow; return; }
+        // Searching for a device that is out of range is slow and uses the battery.
+        if (fallbackGate.CurrentCount == 0 || fallbackRetries.TryGetValue(peer.Id, out var next) && next > DateTimeOffset.UtcNow) return;
+        _ = Track(Visit());
+        async Task Visit()
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct); timeout.CancelAfter(TimeSpan.FromSeconds(20));
+            try
+            {
+                await using var tls = await OpenFallbackAsync(peer, timeout.Token);
+                await Wire.WriteAsync(tls, new Packet { Type = "Collect" }, timeout.Token);
+                while (true)
+                {
+                    var packet = await Wire.ReadAsync(tls, timeout.Token);
+                    if (FindPeer(peer.Id) is null) return;
+                    online[peer.Id] = DateTimeOffset.UtcNow;
+                    var first = !IsOnFallback(peer.Id);
+                    onFallback[peer.Id] = DateTimeOffset.UtcNow;
+                    if (first) { ClearRetries(peer.Id); Notify(); }
+                    if (packet.Type == "Ack") return;
+                    await ReceiveAsync(tls, packet, peer.Id, timeout);
+                    timeout.CancelAfter(TimeSpan.FromSeconds(20));
+                }
+            }
+            catch (Exception ex) when (ex is IOException or SocketException or AuthenticationException or OperationCanceledException or InvalidDataException or CryptographicException or JsonException or UnauthorizedAccessException or ArgumentException)
+            {
+                fallbackRetries[peer.Id] = DateTimeOffset.UtcNow.AddSeconds(IsOnFallback(peer.Id) ? 5 : 30);
+                DiagnosticError?.Invoke(ex);
+            }
+        }
+    }
+    /// <summary>Tries the fallback again now, for example after someone turned Bluetooth on.</summary>
+    public void RetryFallback() => fallbackRetries.Clear();
+
+    private async Task<SslStream> OpenAsync(Peer peer, CancellationToken ct)
+    {
+        if (IsOnFallback(peer.Id) && fallback is { CanDial: true } && peer.Bluetooth is not null) return await OpenFallbackAsync(peer, ct);
+        var client = await ConnectAsync(peer, ct);
+        // The stream owns the socket, so closing the encrypted stream closes both.
+        return await ClientTlsAsync(client.GetStream(), peer.Id, ct);
+    }
+    private async Task<SslStream> OpenFallbackAsync(Peer peer, CancellationToken ct)
+    {
+        await fallbackGate.WaitAsync(ct);
+        fallbackPeer = peer.Id;
+        void Release() { fallbackPeer = null; fallbackGate.Release(); }
+        Stream raw;
+        try { raw = await fallback!.ConnectAsync(peer.Bluetooth!, ct); }
+        catch { Release(); throw; }
+        return await ClientTlsAsync(new DuplexStream(raw, raw, () => { try { raw.Dispose(); } finally { Release(); } }), peer.Id, ct);
     }
     internal void AddNearbyHint(NearbyDevice device) => nearby[device.Id] = device;
     public async Task<string> DiagnoseAsync()
     {
         var peers = Snapshot.Peers;
         await Task.WhenAll(peers.Select(p => RefreshPeerAsync(p, lifetime.Token)));
-        return $"Listener: TCP {Port}\nLocal addresses: {string.Join(", ", LocalAddresses())}\nTrusted devices: {peers.Count}\nReachable now: {peers.Count(p => IsOnline(p.Id))}\nDiscovery: {(Snapshot.Settings.DiscoveryEnabled ? "enabled (UDP 47822)" : "disabled")}\n{NetworkError}\nGuest Wi-Fi, AP isolation, VPNs and firewalls can block LAN connections.";
+        return $"Listener: TCP {Port}\nLocal addresses: {string.Join(", ", LocalAddresses())}\nTrusted devices: {peers.Count}\nReachable now: {peers.Count(p => IsOnline(p.Id))}\nDiscovery: {(Snapshot.Settings.DiscoveryEnabled ? "enabled (UDP 47822)" : "disabled")}\nBluetooth: {(fallback is null ? "not supported here" : fallback.Address is not null || fallback.CanDial ? "ready" : "off or not allowed")}\n{NetworkError}\nGuest Wi-Fi, AP isolation, VPNs and firewalls can block LAN connections.";
     }
     private void Report(string id, long bytes, long total, double speed)
     {
@@ -488,9 +615,9 @@ public sealed class PingEngine : IAsyncDisposable
         try { await client.ConnectAsync(peer.Host, peer.Port, connectTimeout.Token); client.NoDelay = true; return client; }
         catch { client.Dispose(); throw; }
     }
-    private async Task<SslStream> ClientTlsAsync(TcpClient client, string pinnedId, CancellationToken ct)
+    private async Task<SslStream> ClientTlsAsync(Stream stream, string pinnedId, CancellationToken ct)
     {
-        var tls = new SslStream(client.GetStream(), false, (_, cert, _, _) => cert is not null && Identity.Fingerprint(cert) == pinnedId);
+        var tls = new SslStream(stream, false, (_, cert, _, _) => cert is not null && Identity.Fingerprint(cert) == pinnedId);
         try
         {
             // Android refuses to connect when this is not a valid host name. Trust comes from the pinned certificate, not from the name.
@@ -540,7 +667,9 @@ public sealed class PingEngine : IAsyncDisposable
                 {
                     var beacon = new NearbyDevice(DeviceId, Snapshot.Settings.DeviceName, Platform, "", Port, DateTimeOffset.UtcNow);
                     var data = Encoding.UTF8.GetBytes("PING1 " + JsonSerializer.Serialize(beacon, EncryptedStateStore.Json));
-                    await udp.SendAsync(data, new IPEndPoint(IPAddress.Broadcast, 47822), ct);
+                    foreach (var target in BeaconTargets())
+                        try { await udp.SendAsync(data, new IPEndPoint(target, 47822), ct); }
+                        catch (SocketException) when (!target.Equals(IPAddress.Broadcast)) { }
                 }
                 if (NetworkError == DiscoveryDown) { NetworkError = null; Notify(); }
                 await Task.Delay(TimeSpan.FromSeconds(5), ct);
@@ -548,6 +677,36 @@ public sealed class PingEngine : IAsyncDisposable
         }
         finally { udp.Close(); try { await receive; } catch (Exception ex) when (ex is OperationCanceledException or SocketException or ObjectDisposedException) { } }
     }
+    // A general broadcast leaves through one network only. A phone sharing its connection is on two,
+    // and its hotspot may drop broadcasts, so each network and its gateway (the phone itself) are told too.
+    internal static IReadOnlyList<IPAddress> BeaconTargets()
+    {
+        var targets = new HashSet<IPAddress> { IPAddress.Broadcast };
+        NetworkInterface[] networks;
+        try { networks = NetworkInterface.GetAllNetworkInterfaces(); } catch (NetworkInformationException) { return [.. targets]; }
+        foreach (var network in networks)
+        {
+            try
+            {
+                if (network.OperationalStatus != OperationalStatus.Up || network.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+                var properties = network.GetIPProperties();
+                foreach (var local in properties.UnicastAddresses)
+                    if (local.Address.AddressFamily == AddressFamily.InterNetwork && local.PrefixLength is >= 16 and <= 30 && IsPrivate(local.Address)) targets.Add(LastAddress(local.Address, local.PrefixLength));
+                foreach (var gateway in properties.GatewayAddresses)
+                    if (gateway.Address.AddressFamily == AddressFamily.InterNetwork && IsPrivate(gateway.Address)) targets.Add(gateway.Address);
+            }
+            catch (Exception ex) when (ex is NetworkInformationException or PlatformNotSupportedException or IOException or UnauthorizedAccessException) { }
+        }
+        return [.. targets.Take(16)];
+    }
+    internal static IPAddress LastAddress(IPAddress address, int prefix)
+    {
+        var bytes = address.GetAddressBytes();
+        var value = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(bytes) | (uint.MaxValue >> prefix);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(bytes, value);
+        return new IPAddress(bytes);
+    }
+    private static bool IsPrivate(IPAddress address) { var b = address.GetAddressBytes(); return b[0] == 10 || b[0] == 172 && b[1] is >= 16 and < 32 || b[0] == 192 && b[1] == 168; }
     private async Task ReceiveBeaconsAsync(UdpClient udp, CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
@@ -579,6 +738,7 @@ public sealed class PingEngine : IAsyncDisposable
         await Task.WhenAll(handlers.Values);
         var wait = Stopwatch.StartNew();
         while (!sends.IsEmpty && wait.Elapsed < TimeSpan.FromSeconds(5)) await Task.Delay(20);
+        if (fallback is not null) await fallback.DisposeAsync();
         certificate?.Dispose(); lifetime.Dispose();
     }
 }

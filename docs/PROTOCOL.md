@@ -1,13 +1,14 @@
 # Ping protocol v1
 
-Default peer port: TCP 47821. Discovery hints: IPv4 UDP broadcast 47822. Discovery is currently a small Ping-specific beacon, not mDNS/DNS-SD. Beacons are untrusted and never update an existing peer's saved endpoint or grant trust. IPv6 discovery and DHCP endpoint migration are not implemented.
+Default peer port: TCP 47821. Discovery hints: IPv4 UDP broadcast 47822. Discovery is currently a small Ping-specific beacon, not mDNS/DNS-SD. Beacons go to the general broadcast address and to the broadcast address and gateway of each private network. They are untrusted hints: an endpoint is saved only after the pinned certificate completes a handshake there. IPv6 discovery is not implemented.
 
 Each operation opens a mutually authenticated TLS connection. Control frames are a four-byte unsigned-range, big-endian length followed by UTF-8 JSON. Frames outside 2..1,048,576 bytes are rejected before allocation. JSON has a required protocol version. Text is further limited to 256 KiB; larger content should be a file.
 
 | Operation | Response and behavior |
 | --- | --- |
 | `Pair` | Consume a valid one-use token, store the presented identity/address/port, reply `Ack` with device details |
-| `Hello` | Verify trusted identity, reply `Ack`; used for reachability |
+| `Hello` | Verify trusted identity, reply `Ack`; used for reachability. Both sides may include a Bluetooth address, and the caller its port |
+| `Collect` | Fallback only. The answering side sends each waiting `Text` or `File` on this connection, as if it had dialled, then `Ack` |
 | `Text` | Validate ID and kind, persist content and duplicate-delivery receipt, then reply `Ack` |
 | `File` | Validate metadata and trusted sender; reply `Ready` with persisted partial offset, or `Complete` for an already received ID |
 
@@ -17,4 +18,8 @@ Message IDs are 32 hexadecimal characters. Duplicate-delivery keys combine the p
 
 The queue supports at most two concurrent outgoing operations. A connection attempt times out after five seconds, with a five-second retry delay. Active transfers refresh a 60-second inactivity deadline as bytes progress. Heartbeat probes run about every eight seconds; a device appears offline after 20 seconds without successful activity. Discovery beacons are emitted every five seconds when enabled. The listener bounds concurrent accepted operations to eight.
 
-This protocol is internal to the preview and may change before 1.0. There is no compatibility with LocalSend or other LAN messaging applications.
+## Fallback link
+
+When no address answers, an Android phone dials a paired Windows PC over Bluetooth RFCOMM (service `6f1d2b7e-5b0c-4f0e-9a53-70696e673031`) and runs the same TLS session on it. Android hides its own Bluetooth address, so the PC never dials. One conversation runs at a time. The phone visits with `Collect` about every eight seconds, or every 30 seconds after a failure. The network is still probed, and is used again as soon as it answers.
+
+This protocol is private to Ping and may change between versions. There is no compatibility with LocalSend or other LAN messaging applications.

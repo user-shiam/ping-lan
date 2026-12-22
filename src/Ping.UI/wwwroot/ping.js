@@ -49,6 +49,7 @@ export function initialize(reference) {
     // A phone keyboard covers the page. Fit the app into what is left, so the chat stays in view.
     keyboardHandler = () => {
         const view = window.visualViewport, app = document.querySelector('.ping-app'); if (!app) return;
+        document.documentElement.style.setProperty('--keyboard', Math.max(0, view.scale === 1 ? innerHeight - view.height : 0) + 'px');
         app.style.height = innerHeight - view.height > 80 && view.scale === 1 ? app.style.minHeight = view.height + 'px' : app.style.minHeight = '';
         window.scrollTo(0, 0); const list = document.querySelector('#messages'); if (list && followEnd) list.scrollTop = list.scrollHeight;
     };
@@ -82,8 +83,10 @@ export function bindComposer() {
     const composer = document.querySelector('#message-input');
     if(composer && !composer.value) composer.style.height='auto';
     document.querySelectorAll('[data-enter-send]').forEach(box => { if (box.dataset.bound) return; box.dataset.bound = 'true'; box.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && box.dataset.enterSend === 'true') e.preventDefault(); }); });
-    const overlay = document.querySelector('.modal-overlay'); if(overlay && !overlay.dataset.focused) { overlay.dataset.focused='true'; (overlay.querySelector('[data-autofocus]') || overlay.querySelector('input,textarea') || overlay.querySelector('button'))?.focus(); }
+    const overlay = document.querySelector('.modal-overlay'); if(overlay && !overlay.dataset.focused) { overlay.dataset.focused='true'; (readyToSend(overlay) || overlay.querySelector('[data-autofocus]') || overlay.querySelector('input,textarea') || overlay.querySelector('button'))?.focus(); }
 }
+// On a phone the keyboard would cover the devices, and shared files only need a tap on one of them.
+function readyToSend(overlay) { return matchMedia('(pointer: coarse)').matches && (overlay.querySelector('.forward-file') || overlay.querySelector('#quick-input')?.value) ? overlay.querySelector('.send-list button') : null; }
 export function isVisible() { return document.visibilityState === 'visible' && document.hasFocus(); }
 export function isWide() { return innerWidth > 740; }
 // New arrivals only follow along when the reader is already near the end.

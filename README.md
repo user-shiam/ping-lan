@@ -2,9 +2,18 @@
 
 Chat with your devices. A private LAN messenger for Windows, Android and macOS, built with C# and .NET MAUI Blazor Hybrid.
 
-**This is a working 0.2 preview, not the finished 1.0 described in the original blueprint.** See [release status](docs/RELEASE-STATUS.md) for what has been built and what still needs work.
+Free, with no account, server or paid service. See [release status](docs/RELEASE-STATUS.md) for what 1.0 does, what was tested and what it leaves out.
 
-## Run on Windows
+## Install on Windows
+
+Run `Ping-<version>-setup.exe`. It installs for your account without administrator rights, adds Ping to Windows search, and updates an older version. Uninstall it from Windows Settings; chats and received files are kept. To build the setup file:
+
+```powershell
+./scripts/Publish-Ping.ps1 -Platform Windows
+./scripts/Build-Installer.ps1
+```
+
+## Run on Windows without installing
 
 Open `artifacts/Ping-win-x64/Ping.App.exe` after publishing, or run:
 
@@ -31,6 +40,18 @@ Close another Ping instance before starting a new one on the same peer port. To 
 4. Choose the paired device to send text, code, images or files. **Everyone** sends a separate copy to each paired device.
 
 Offline messages stay in the local queue. File transfers can pause and resume; received bytes are verified before completion. Files are never launched automatically. Revoking a device stops future connections and cancels its pending outgoing messages.
+
+On Android, select files or text in any app, then tap **Share → Ping** and choose the device.
+
+## Without a shared network
+
+Ping looks for the fastest way that works, in this order:
+
+1. **The same Wi-Fi or LAN.**
+2. **A phone hotspot.** Turn on the phone's hotspot and connect the computer to it. Paired devices find each other again by themselves.
+3. **Bluetooth**, between an Android phone and a Windows PC within about 10 metres. The phone asks once for permission. It is slow, so it suits messages and small files. Both devices must have been online together once with Ping 1.0, which is when the phone learns the PC's Bluetooth address.
+
+Devices that are far apart cannot reach each other. Messages wait and are sent when they are near again.
 
 ## Build and test
 
