@@ -12,4 +12,11 @@ public partial class App : Application
         if (!OperatingSystem.IsWindows()) window.Destroying += (_, _) => page.Release();
         return window;
     }
+
+    internal void RevealOrOpenWindow()
+    {
+        var existing = Windows.FirstOrDefault();
+        if (existing is not null) ActivateWindow(existing);
+        else OpenWindow(CreateWindow(null));
+    }
 }

@@ -11,6 +11,8 @@
         <true/>
         <key>com.apple.security.network.server</key>
         <true/>
+        <key>com.apple.security.device.camera</key>
+        <true/>
         <!-- Choosing, dropping and saving files the user picks. -->
         <key>com.apple.security.files.user-selected.read-write</key>
         <true/>

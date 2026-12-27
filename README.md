@@ -23,7 +23,11 @@ Open `artifacts/Ping-win-x64/Ping.App.exe` after publishing, or run:
 
 Keep the published directory together; copying only the EXE will not work. The native app uses the installed Microsoft Edge WebView2 runtime. Windows may prompt for private-network firewall access; that decision stays with you.
 
-The optional browser host runs only on this computer:
+Anyone can download this public repository and run Ping on their own devices. Each installation keeps its own identity and data.
+
+The optional browser interface opens on the **same computer that starts it**, at `127.0.0.1` (localhost). This address is a local control panel, not a public website. Paired Ping installations on other devices communicate separately over the LAN using authenticated TLS. This does not restrict the repository or the app to the developer's PC.
+
+To start the browser interface on your computer:
 
 ```powershell
 ./scripts/Start-Ping.ps1 -Browser

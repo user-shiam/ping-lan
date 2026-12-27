@@ -14,7 +14,7 @@ public sealed class NativeActions(NativeLifetime lifetime) : IDeviceActions
 {
     public bool IsNative => true;
     public string? SuggestedName => OperatingSystem.IsAndroid() ? DeviceInfo.Current.Model : null;
-    public bool CanScanQr => OperatingSystem.IsAndroid();
+    public bool CanScanQr => OperatingSystem.IsAndroid() || OperatingSystem.IsMacCatalyst();
     public bool SupportsBackground => lifetime.Supported;
     public bool CanQuit => lifetime.CanQuit;
     public string BackgroundDescription => lifetime.Description;
@@ -33,10 +33,15 @@ public sealed class NativeActions(NativeLifetime lifetime) : IDeviceActions
     public Task QuitAsync() { lifetime.Quit(); return Task.CompletedTask; }
     public async Task<string?> ScanQrAsync()
     {
-#if ANDROID
-        if (!await BarcodeScanning.Methods.AskForRequiredPermissionAsync()) throw new InvalidOperationException("Ping needs camera access to scan. You can paste the invitation instead.");
-        var page = new ScanPage();
-        await Application.Current!.Windows[0].Page!.Navigation.PushModalAsync(page);
+#if ANDROID || MACCATALYST
+        var page = await MainThread.InvokeOnMainThreadAsync(async () =>
+        {
+            if (!await BarcodeScanning.Methods.AskForRequiredPermissionAsync()) throw new InvalidOperationException("Ping needs camera access to scan. You can paste the invitation instead.");
+            var scan = new ScanPage();
+            var navigation = Application.Current?.Windows.FirstOrDefault()?.Page?.Navigation ?? throw new InvalidOperationException("Open Ping before starting the camera.");
+            await navigation.PushModalAsync(scan);
+            return scan;
+        });
         return await page.Result;
 #else
         return await Task.FromResult<string?>(null);

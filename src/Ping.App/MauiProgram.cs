@@ -1,10 +1,10 @@
 using Microsoft.Extensions.Logging;
 using Ping.Core;
 using Ping.UI;
-#if ANDROID
+#if ANDROID || MACCATALYST
 using BarcodeScanning;
 #endif
-#if WINDOWS
+#if WINDOWS || MACCATALYST
 using Shiny;
 #endif
 namespace Ping.App;
@@ -24,10 +24,10 @@ public static class MauiProgram
     public static MauiApp CreateMauiApp()
     {
         var builder = MauiApp.CreateBuilder().UseMauiApp<App>();
-#if ANDROID
+#if ANDROID || MACCATALYST
         builder.UseBarcodeScanning();
 #endif
-#if WINDOWS
+#if WINDOWS || MACCATALYST
         builder.UseShinyDesktop();
 #endif
         var port = int.TryParse(Environment.GetEnvironmentVariable("PING_PORT"), out var custom) ? custom : 47821;

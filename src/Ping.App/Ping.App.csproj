@@ -6,7 +6,7 @@
     <OutputType>Exe</OutputType><RootNamespace>Ping.App</RootNamespace><UseMaui>true</UseMaui><SingleProject>true</SingleProject>
     <EnableDefaultCssItems>false</EnableDefaultCssItems>
     <ApplicationTitle>Ping</ApplicationTitle><ApplicationId>app.pinglan.ping</ApplicationId>
-    <ApplicationDisplayVersion>1.0.2</ApplicationDisplayVersion><ApplicationVersion>12</ApplicationVersion>
+    <ApplicationDisplayVersion>1.0.3</ApplicationDisplayVersion><ApplicationVersion>13</ApplicationVersion>
     <MauiVersion>11.0.10</MauiVersion>
     <WindowsPackageType>None</WindowsPackageType>
     <SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'maccatalyst'">17.0</SupportedOSPlatformVersion>
@@ -47,7 +47,7 @@
     <PackageReference Include="Microsoft.Maui.Controls" Version="$(MauiVersion)"/>
     <PackageReference Include="Microsoft.AspNetCore.Components.WebView.Maui" Version="$(MauiVersion)"/>
     <PackageReference Include="Microsoft.Extensions.Logging.Debug" Version="11.0.0"/>
-    <PackageReference Include="BarcodeScanning.Native.Maui" Version="3.1.0" Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'android'"/>
-    <PackageReference Include="Shiny.Maui.Controls.Desktop" Version="3.1.11" Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'"/>
+    <PackageReference Include="BarcodeScanning.Native.Maui" Version="3.1.0" Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'android' Or $([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'maccatalyst'"/>
+    <PackageReference Include="Shiny.Maui.Controls.Desktop" Version="3.1.11" Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows' Or $([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'maccatalyst'"/>
   </ItemGroup>
 </Project>

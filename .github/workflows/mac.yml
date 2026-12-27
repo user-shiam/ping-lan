@@ -1,0 +1,37 @@
+name: Build Ping for Mac
+on:
+  workflow_dispatch:
+    inputs:
+      runtime:
+        description: Mac architecture
+        type: choice
+        options: [maccatalyst-arm64, maccatalyst-x64]
+        default: maccatalyst-arm64
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Check Xcode and install Mac Catalyst tools
+        run: |
+          xcodebuild -version
+          xcrun --find actool
+          dotnet workload install maui-maccatalyst
+      - name: Build and archive the Mac app
+        env:
+          PING_MAC_RID: ${{ inputs.runtime }}
+        run: bash scripts/publish-mac.sh
+      - name: Upload Mac build
+        uses: actions/upload-artifact@v4
+        with:
+          name: Ping-${{ inputs.runtime }}-unsigned
+          path: |
+            artifacts/Ping-mac-*.zip
+            artifacts/Ping-mac-build.txt
+          if-no-files-found: error

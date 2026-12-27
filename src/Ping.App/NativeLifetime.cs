@@ -38,9 +38,10 @@ public sealed class NativeLifetime(PingEngine engine, IServiceProvider services)
             native.AppWindow.Closing += (_, e) =>
             {
                 // Without a tray icon there would be no way back, so closing must really close.
-                if (quitting || tray is null || !engine.Snapshot.Settings.RunInBackground) { Release(); return; }
+                if (quitting) { Release(); return; }
                 e.Cancel = true;
-                Hide();
+                if (tray is not null && engine.Snapshot.Settings.RunInBackground) Hide();
+                else Quit();
             };
             Platforms.Windows.SingleInstance.Listen(() => MainThread.BeginInvokeOnMainThread(Show));
             engine.MessageReceived += OnMessage;
@@ -52,13 +53,14 @@ public sealed class NativeLifetime(PingEngine engine, IServiceProvider services)
 
     private async Task CreateTrayAsync()
     {
+        ITrayIcon? icon = null;
         try
         {
             using var source = await FileSystem.OpenAppPackageFileAsync("tray.png");
             using var copy = new MemoryStream();
             await source.CopyToAsync(copy);
             var image = copy.ToArray();
-            var icon = services.GetRequiredService<ITrayIconFactory>().Create();
+            icon = services.GetRequiredService<ITrayIconFactory>().Create();
             icon.SetIcon(() => new MemoryStream(image));
             icon.Tooltip = "Ping";
             icon.SetMenu(TrayMenu.Build(menu => menu
@@ -72,7 +74,7 @@ public sealed class NativeLifetime(PingEngine engine, IServiceProvider services)
             tray = icon;
             OnChanged();
         }
-        catch (Exception ex) { Status = "The tray icon is unavailable, so closing the window will quit Ping. " + ex.Message; }
+        catch (Exception ex) { (icon as IDisposable)?.Dispose(); Status = "The tray icon is unavailable, so closing the window will quit Ping. " + ex.Message; }
     }
 
     private void RegisterHotKey()
@@ -144,9 +146,16 @@ public sealed class NativeLifetime(PingEngine engine, IServiceProvider services)
 
     public void Quit()
     {
+        if (quitting) return;
         quitting = true;
         Release();
-        Application.Current?.Quit();
+        _ = ShutDownAsync();
+    }
+
+    private async Task ShutDownAsync()
+    {
+        try { await engine.DisposeAsync(); }
+        finally { MainThread.BeginInvokeOnMainThread(() => Application.Current?.Quit()); }
     }
 
     private void Release()

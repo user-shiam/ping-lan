@@ -31,7 +31,7 @@ What 1.0 does, how it was checked, and what it leaves out.
 - Physical Android and Mac interoperability, long-running foreground/background behavior and lifecycle recovery tests.
 - Starting with the phone. After a restart, open Ping once on Android.
 - Bluetooth on macOS, between two phones, or between two computers.
-- Windows startup registration and Explorer context menu; macOS menu bar, global shortcut and Share integration.
+- Windows startup registration and Explorer context menu; macOS global shortcut and Share integration. The new Mac menu-bar implementation still needs a native Mac build and test.
 - Read receipts, editing sent messages, Markdown rendering and syntax-colored code blocks.
 - Directory transfer, video/PDF previews, file/storage cleanup controls and per-peer quotas.
 - mDNS/DNS-SD, IPv6 discovery and more thorough compatibility negotiation.
@@ -46,6 +46,17 @@ The executable integration suite runs two independent engines over real loopback
 Browser inspection exercised setup, navigation, settings and pairing controls. A UI binding problem discovered during that inspection was fixed. Desktop CSS geometry was checked at 1180 × 820 and the narrow layout was visually inspected. The browser's full desktop screenshot capture was unreliable, so it is not evidence of a complete visual audit. Native Windows startup was observed as a running Ping window/process with the listener active; full native UI automation stalled and is not counted as passed.
 
 Use the latest `TestResults/results.json` and generated build output as the authoritative local results. Android APK packaging and Windows portable output are provided when their builds complete. No Mac binary can be built or validated from this Windows machine.
+
+## 1.0.3 changes
+
+- README now explicitly states that anyone can use the public repository. `127.0.0.1` limits only the optional browser control panel, not LAN sharing or who can install Ping.
+- Message actions have their own wrapping row below each bubble at every screen size. Expanding More cannot place controls over a neighbouring message. Mobile actions remain visible and have 40-pixel touch targets. Code/file cards are constrained to their message column.
+- Windows quit now waits for engine shutdown before terminating, and a failed tray setup disposes its partially created icon.
+- Android foreground-service startup is coalesced, notification permission changes refresh the running notice, and headless service restarts initialize notifications and respect saved background/paired-device settings. Service shutdown releases transfer wake locks.
+- QR scanning runs on the UI thread, pauses when the native window is inactive, and stops before returning a scanned invitation. Cancellation/dismissal completes once, and repeated invalid frames are throttled.
+- Mac source adds a menu-bar icon, open/reopen/Quick Ping/quit actions, unread badge, graceful shutdown, camera scanning, and the camera permission/entitlement. Mac Catalyst global hotkeys remain unsupported by the current desktop library; use the menu bar or the in-app shortcut.
+- A manual GitHub Actions Mac workflow and architecture-specific ZIP/report generation are prepared. The workflow has not been run yet. Unsigned artifacts are validation builds; signing, keychain access, notarization and physical Mac testing are still required.
+- Checks so far: shared solution and Windows debug build passed with zero warnings/errors; 28/28 engine checks passed. The Android debug build also passed, but it has not been run on a phone and no new APK is provided yet. New Mac native code has not been compiled/run on a Mac. Further validation results should be recorded here before declaring this daily-use ready.
 
 ## 1.0.2 changes
 

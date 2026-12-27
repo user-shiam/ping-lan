@@ -21,6 +21,8 @@ public sealed class NativeLifetime
     private readonly HashSet<string> notified = [];
     private readonly PowerManager.WakeLock? awake;
     private bool asked;
+    private int serviceRequested;
+    private string? serviceError;
 
     public NativeLifetime(PingEngine engine)
     {
@@ -37,9 +39,9 @@ public sealed class NativeLifetime
     public bool Supported => true;
     public bool CanQuit => false;
     public string Description => "Keep receiving after you close Ping. Android shows a small notification while it’s on";
-    public string? Status => NotificationManagerCompat.From(Context)?.AreNotificationsEnabled() == false ? "Android is blocking Ping’s notifications. Allow them in Android’s settings for Ping." : null;
+    public string? Status => serviceError ?? (NotificationManagerCompat.From(Context)?.AreNotificationsEnabled() == false ? "Android is blocking Ping’s notifications. Allow them in Android’s settings for Ping." : null);
     public void Attach(Window window) { }
-    public void Seen(bool visible) { engine.Resting = !visible; if (visible) Update(); }
+    public void Seen(bool visible) { engine.Resting = !visible; if (visible) { if (!ListenService.IsRunning) Interlocked.Exchange(ref serviceRequested, 0); Update(); } }
     public bool TakePendingQuickPing() => false;
     public void Hide() { }
     public void Quit() { }
@@ -78,7 +80,7 @@ public sealed class NativeLifetime
         if (engine.DeviceId.Length == 0) return;
         var state = engine.Snapshot;
         var wanted = state.Settings.RunInBackground && state.Peers.Count > 0;
-        if (!wanted) { if (ListenService.IsRunning) Context.StopService(new Intent(Context, typeof(ListenService))); return; }
+        if (!wanted) { Interlocked.Exchange(ref serviceRequested, 0); if (ListenService.IsRunning) Context.StopService(new Intent(Context, typeof(ListenService))); return; }
         if (!MainActivity.IsVisible) return;
         if (!ListenService.IsRunning) ShowRunning();
         if (asked || !OperatingSystem.IsAndroidVersionAtLeast(33) || Context.CheckSelfPermission(NotificationPermission) == Permission.Granted) return;
@@ -89,8 +91,23 @@ public sealed class NativeLifetime
     /// <summary>Starts the service, or shows its notification again once notifications are allowed.</summary>
     public void ShowRunning()
     {
+        // Several queue/discovery changes can arrive before Android calls OnStartCommand.
+        // Reserve that first start, rather than issuing a new service request for every event.
+        if (ListenService.IsRunning) { NotificationManagerCompat.From(Context)?.Notify(1, RunningNotice()); return; }
+        if (Interlocked.Exchange(ref serviceRequested, 1) != 0) return;
         try { ContextCompat.StartForegroundService(Context, new Intent(Context, typeof(ListenService))); }
-        catch (Java.Lang.IllegalStateException) { } // Ping left the screen meanwhile. It tries again next time it is opened.
+        catch (Java.Lang.RuntimeException)
+        {
+            Interlocked.Exchange(ref serviceRequested, 0);
+            serviceError = "Android could not start background receiving. Open Ping again to retry; keep it visible if Android continues to restrict it.";
+        }
+    }
+
+    internal void ServiceStarted() { serviceError = null; Interlocked.Exchange(ref serviceRequested, 0); }
+    internal void ServiceStopped()
+    {
+        Interlocked.Exchange(ref serviceRequested, 0);
+        if (awake?.IsHeld == true) awake.Release();
     }
 
     internal static Notification RunningNotice() =>
@@ -124,6 +141,7 @@ public sealed class ListenService : Service
         try { ServiceCompat.StartForeground(this, 1, NativeLifetime.RunningNotice(), OperatingSystem.IsAndroidVersionAtLeast(29) ? (int)ForegroundService.TypeConnectedDevice : 0); }
         catch (Java.Lang.RuntimeException) { StopSelf(); return StartCommandResult.NotSticky; }
         IsRunning = true;
+        IPlatformApplication.Current?.Services.GetService<NativeLifetime>()?.ServiceStarted();
         _ = StartEngineAsync();
         // If Android needs the memory and stops Ping, it starts this again later.
         return StartCommandResult.Sticky;
@@ -132,9 +150,24 @@ public sealed class ListenService : Service
     private async Task StartEngineAsync()
     {
         // Does nothing when the window already started it.
-        try { await IPlatformApplication.Current!.Services.GetRequiredService<PingEngine>().StartAsync(); }
+        try
+        {
+            var services = IPlatformApplication.Current!.Services;
+            // A sticky restart can happen without a MAUI window. Construct the notification/lifecycle
+            // owner too, so background messages are announced in that process.
+            _ = services.GetRequiredService<NativeLifetime>();
+            var engine = services.GetRequiredService<PingEngine>();
+            await engine.StartAsync();
+            var state = engine.Snapshot;
+            if (!state.Settings.RunInBackground || state.Peers.Count == 0) StopSelf();
+        }
         catch (Exception) { StopSelf(); } // Opening Ping shows the reason.
     }
 
-    public override void OnDestroy() { IsRunning = false; base.OnDestroy(); }
+    public override void OnDestroy()
+    {
+        IsRunning = false;
+        IPlatformApplication.Current?.Services.GetService<NativeLifetime>()?.ServiceStopped();
+        base.OnDestroy();
+    }
 }
