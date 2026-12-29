@@ -170,13 +170,17 @@
                 <label class="switch-row"><span><strong>Keep running when closed</strong><small>@DeviceActions.BackgroundDescription</small></span><input type="checkbox" @bind="settingsDraft.RunInBackground"/></label>
                 @if (DeviceActions.BackgroundStatus is { } status) { <p class="notice">@status</p> }
             }
+            @if (Engine.SupportsAssistants)
+            {
+                <h3>AI assistants</h3><label class="switch-row"><span><strong>Allow AI assistants to send</strong><small>Claude or Codex on this computer can see your device names and ask to send text and files to them. Ping asks you each time. They can’t read your chats.</small></span><input type="checkbox" @bind="settingsDraft.AssistantAccess"/></label>
+            }
             @if(error is not null) { <p class="form-error" role="alert">@error</p> }
             <h3>Maintenance</h3>
             <div class="settings-actions"><button class="secondary" @onclick="Diagnose"><Icon Name="wifi" Size="16"/>Check network</button><button class="secondary danger" @onclick="() => confirmClear = true"><Icon Name="trash" Size="16"/>Clear history</button>@if (DeviceActions.CanQuit) { <button class="secondary" @onclick="DeviceActions.QuitAsync">Quit Ping</button> }</div>
             @if(confirmClear) { <div class="confirmation"><p>Remove delivered and cancelled messages from this device? Downloaded files stay where they are.</p><button class="secondary danger" @onclick="ClearHistory">Clear history</button><button class="secondary" @onclick="() => confirmClear = false">Cancel</button></div> }
             @if(diagnostics is not null) { <pre class="diagnostics">@diagnostics</pre> }
             <button class="primary full" @onclick="SaveSettings">Save changes</button>
-            <p class="about-line">Ping 1.0.3</p></section></div>
+            <p class="about-line">Ping 1.0.4</p></section></div>
     }
     @if (quick)
     {
@@ -202,6 +206,20 @@
     @if (!state.Settings.Onboarded && loaded)
     {
         <div class="modal-overlay"><section class="modal onboarding" role="dialog" aria-modal="true" aria-label="Welcome to Ping"><span class="onboard-logo"><Icon Name="logo" Size="26"/></span><h2>Name this device</h2><p>Other devices will show this name when you pair with them.</p><label class="field-label">Device name<input @bind="onboardName" @bind:event="oninput" maxlength="64" @onkeydown="OnboardKey"/></label><button class="primary full" disabled="@string.IsNullOrWhiteSpace(onboardName)" @onclick="CompleteOnboarding">Continue</button>@if(error is not null) { <p class="form-error" role="alert">@error</p> }<p class="hint">Visible on your local network. You can turn off discovery in Settings.</p></section></div>
+    }
+    @if (loaded && Engine.AssistantAsks is [var ask, ..] waiting)
+    {
+        <div class="modal-overlay approval" @key="ask.Id"><section class="modal approval-modal" role="alertdialog" aria-modal="true" aria-labelledby="approval-title" aria-describedby="approval-hint"><button class="modal-close icon-button" title="Don’t send" @onclick="() => AnswerAssistant(ask.Id, false)"><Icon Name="close"/></button>
+            <h2 id="approval-title">Send this @(ask.Kind == MessageKind.File ? "file" : "message") to @Plain(PeerName(ask.PeerId))?</h2>
+            <p>An AI assistant or another program on this computer wants to send it.</p>
+            @if (ask.Kind == MessageKind.File)
+            {
+                <div class="forward-file"><span class="file-icon">@FileExtension(Plain(Path.GetFileName(ask.Content)))</span><span><strong>@Plain(Path.GetFileName(ask.Content))</strong><small>@FormatBytes(ask.Size)</small></span></div>
+                <p class="approval-path">@Plain(ask.Content)</p>
+            }
+            else { <pre class="diagnostics approval-text" tabindex="0">@ask.Content</pre> }
+            <div class="approval-actions"><button class="secondary" data-autofocus="true" @onclick="() => AnswerAssistant(ask.Id, false)">Don’t send</button><button class="primary" disabled="@(!Approvable(ask.Id))" @onclick="() => AnswerAssistant(ask.Id, true)">Send</button></div>
+            <p id="approval-hint" class="approval-hint">If you don’t answer within 45 seconds, nothing is sent.@(waiting.Count > 1 ? $" {waiting.Count - 1} more waiting." : "")</p></section></div>
     }
     }
 </div>

@@ -3,13 +3,14 @@ using Microsoft.AspNetCore.DataProtection;
 using Ping.Core;
 using Ping.UI;
 
+var data = Environment.GetEnvironmentVariable("PING_DATA") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Ping");
+if (args.Contains(AssistantHelper.Argument)) { await AssistantHelper.RunAsync(data, Console.OpenStandardInput(), Console.OpenStandardOutput()); return; }
 var builder = WebApplication.CreateBuilder(args);
 var uiPort = int.TryParse(Environment.GetEnvironmentVariable("PING_UI_PORT"), out var value) ? value : 5188;
 // The management UI must never be exposed to the LAN. Only the authenticated TLS listener is public.
 builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, uiPort));
-var data = Environment.GetEnvironmentVariable("PING_DATA") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Ping");
 var port = int.TryParse(Environment.GetEnvironmentVariable("PING_PORT"), out var peerPort) ? peerPort : 47821;
-builder.Services.AddSingleton(new PingEngine(new EngineOptions(data, port)));
+builder.Services.AddSingleton(new PingEngine(new EngineOptions(data, port, Assistants: true)));
 var webProtection = builder.Services.AddDataProtection().PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(data, "WebKeys")));
 if (OperatingSystem.IsWindows()) webProtection.ProtectKeysWithDpapi();
 builder.Services.AddSingleton<IDeviceActions, BrowserDeviceActions>();

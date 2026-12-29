@@ -16,7 +16,15 @@ Certificate pins intentionally replace public-CA hostname validation for this pe
 
 The Windows fallback secret store calls current-user DPAPI. Native apps use MAUI SecureStorage. A compromised device/account can still access data available to that user. The optional non-Windows browser host stores secret files with owner-only permissions; use the native app for OS-backed secret storage.
 
-File bodies are streamed to disk without base64 encoding. Source copies and received attachments are not encrypted by Ping at rest. Paused incoming transfers leave `.ping-part` files for recovery. Clearing history leaves attachments, outgoing copies, partial files and duplicate-delivery tombstones on disk. Secure erasure and a storage-management interface are not implemented.
+File bodies are streamed to disk without base64 encoding. Source copies and received attachments are not encrypted by Ping at rest. Paused incoming transfers leave `.ping-part` files for recovery. Ping's copy of a sent file is deleted when the last message that uses it is deleted or cleared; unused copies are also deleted at startup. Clearing history leaves received attachments, partial files and duplicate-delivery tombstones on disk. Secure erasure and a storage-management interface are not implemented.
+
+## AI assistant helper
+
+`Ping.App.exe --mcp` is a Model Context Protocol server over standard input and output. It holds no keys and does not open Ping's data. It passes requests to the running Ping over a named pipe that only the same Windows account can open; nothing listens on the network. Ping refuses every request until **Allow AI assistants to send** is on.
+
+The only actions are listing paired devices (name, platform, online state, shortened ID), sending text and sending one file. Messages, received files and settings cannot be read, and Ping refuses to send its own files: history, outgoing copies and the key store, which the Windows app keeps in a separate `Settings` folder. Downloads can be sent. This guards against mistakes; it cannot stop an assistant that may also run commands from copying such a file elsewhere first. The Windows key store is encrypted for the Windows account. With the setting on, any program running under the same account can use the pipe, and an assistant can ask to send any other file that account can read, but only to devices already paired.
+
+Ping's own window asks the user to approve every message and file, showing the full text, or the file's name, size and real path. Nothing is queued before that. A question expires after 45 seconds, and is refused at once if Ping has no window to show it in. **Send** stays disabled for a moment after the question appears, the keyboard starts on **Don't send**, and there is no "always allow". The file is held open during the question, so on Windows its content cannot be changed after approval. This protects against a misled assistant, not against malware: a program with full access to the Windows account could click the button itself.
 
 ## File handling
 

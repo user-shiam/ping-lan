@@ -16,6 +16,12 @@ public partial class App : MauiWinUIApplication
 	/// </summary>
 	public App()
 	{
+		// An assistant started this copy as its helper. It has no window and ends when the assistant closes it.
+		if (Environment.GetCommandLineArgs().Contains(Core.AssistantHelper.Argument))
+		{
+			Task.Run(() => Core.AssistantHelper.RunAsync(MauiProgram.DataDirectory, Console.OpenStandardInput(), Console.OpenStandardOutput())).GetAwaiter().GetResult();
+			Environment.Exit(0);
+		}
 		if (!Platforms.Windows.SingleInstance.Claim(MauiProgram.DataDirectory)) Environment.Exit(0);
 		this.InitializeComponent();
 	}

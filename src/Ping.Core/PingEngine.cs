@@ -34,7 +34,7 @@ public sealed class PingEngine : IAsyncDisposable
     private AppState state = new();
     private X509Certificate2? certificate;
     private TcpListener? listener;
-    private Task? acceptLoop, queueLoop, discoveryLoop;
+    private Task? acceptLoop, queueLoop, discoveryLoop, assistantLoop;
     private PairingInvitation? invitation;
     private bool started;
     private int disposed;
@@ -54,6 +54,7 @@ public sealed class PingEngine : IAsyncDisposable
         store = new EncryptedStateStore(options.DataDirectory, this.secrets);
     }
 
+    public bool SupportsAssistants => options.Assistants;
     public event Action? Changed;
     public event Action<ChatMessage>? MessageReceived;
     internal event Action<Exception>? DiagnosticError;
@@ -79,6 +80,7 @@ public sealed class PingEngine : IAsyncDisposable
     public AppState Snapshot { get { lock (stateLock) return Clone(state); } }
     private static AppState Clone(AppState value) => JsonSerializer.Deserialize<AppState>(JsonSerializer.SerializeToUtf8Bytes(value, EncryptedStateStore.Json), EncryptedStateStore.Json)!;
     private Peer? FindPeer(string id) { lock (stateLock) return state.Peers.FirstOrDefault(x => x.Id == id) is { } p ? p with { } : null; }
+    internal DeliveryState? StateOf(string id) { lock (stateLock) return state.Messages.FirstOrDefault(x => x.Id == id && x.Outgoing)?.State; }
     private void Notify() { Changed?.Invoke(); }
 
     public async Task StartAsync()
@@ -96,11 +98,13 @@ public sealed class PingEngine : IAsyncDisposable
             await store.SaveAsync(state);
             listener = new TcpListener(options.ListenAddress is null ? IPAddress.Any : IPAddress.Parse(options.ListenAddress), options.Port);
             listener.Start();
+            RemoveUnusedCopies();
             started = true;
             acceptLoop = AcceptAsync(lifetime.Token);
             queueLoop = ProcessQueueAsync(lifetime.Token);
             if (fallback is not null) _ = fallback.StartAsync(stream => Track(HandleClientAsync(stream, null, lifetime.Token)), lifetime.Token);
             if (options.Discovery) discoveryLoop = DiscoverAsync(lifetime.Token);
+            if (options.Assistants) assistantLoop = new AssistantLink(this, options.DataDirectory, options.AppDirectory).ServeAsync(lifetime.Token);
             Notify();
         }
         finally { initialization.Release(); }
@@ -186,22 +190,26 @@ public sealed class PingEngine : IAsyncDisposable
         return MutateAsync(s => s.Peers.Single(p => p.Id == id).Name = name);
     }
 
-    public async Task SendTextAsync(IEnumerable<string> destinations, string text, MessageKind kind = MessageKind.Text, string? replyTo = null)
+    /// <summary>Queues text and returns the new message IDs, one for each device.</summary>
+    public async Task<IReadOnlyList<string>> SendTextAsync(IEnumerable<string> destinations, string text, MessageKind kind = MessageKind.Text, string? replyTo = null)
     {
         // Leading whitespace is meaningful in code, so only blank edges are removed there.
         text = kind == MessageKind.Code ? text.Trim('\r', '\n').TrimEnd() : text.Trim();
-        if (string.IsNullOrWhiteSpace(text)) return;
+        if (string.IsNullOrWhiteSpace(text)) return [];
         if (Encoding.UTF8.GetByteCount(text) > 256 * 1024) throw new ArgumentException("Keep a text message below 256 KiB. Share larger content as a file.");
         var ids = destinations.Distinct().ToArray();
         if (ids.Length == 0) throw new InvalidOperationException("Pair a device first.");
+        var messages = ids.Select(id => new ChatMessage { PeerId = id, Text = text, Kind = kind, Outgoing = true, ReplyTo = replyTo }).ToArray();
         await MutateAsync(s =>
         {
             if (ids.Any(id => !s.Peers.Any(p => p.Id == id))) throw new InvalidOperationException("Device is no longer paired.");
-            foreach (var id in ids) s.Messages.Add(new ChatMessage { PeerId = id, Text = text, Kind = kind, Outgoing = true, ReplyTo = replyTo });
+            s.Messages.AddRange(messages);
         });
+        return messages.Select(m => m.Id).ToArray();
     }
 
-    public async Task QueueFileAsync(IEnumerable<string> destinations, string name, Stream content, CancellationToken ct = default, bool startPaused = false)
+    /// <summary>Queues a file and returns the new message IDs, one for each device.</summary>
+    public async Task<IReadOnlyList<string>> QueueFileAsync(IEnumerable<string> destinations, string name, Stream content, CancellationToken ct = default, bool startPaused = false)
     {
         ValidateFileName(name);
         var ids = destinations.Distinct().ToArray();
@@ -212,11 +220,13 @@ public sealed class PingEngine : IAsyncDisposable
             await using (var file = new FileStream(spool, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, true)) await content.CopyToAsync(file, ct);
             await using var input = File.OpenRead(spool);
             var hash = Convert.ToHexString(await SHA256.HashDataAsync(input, ct));
+            var messages = ids.Select(id => new ChatMessage { PeerId = id, Outgoing = true, Kind = MessageKind.File, FileName = name, LocalPath = spool, Size = input.Length, Sha256 = hash, Text = name, State = startPaused ? DeliveryState.Paused : DeliveryState.Pending }).ToArray();
             await MutateAsync(s =>
             {
                 if (ids.Any(id => !s.Peers.Any(p => p.Id == id))) throw new InvalidOperationException("Device is no longer paired.");
-                foreach (var id in ids) s.Messages.Add(new ChatMessage { PeerId = id, Outgoing = true, Kind = MessageKind.File, FileName = name, LocalPath = spool, Size = input.Length, Sha256 = hash, Text = name, State = startPaused ? DeliveryState.Paused : DeliveryState.Pending });
+                s.Messages.AddRange(messages);
             });
+            return messages.Select(m => m.Id).ToArray();
         }
         catch { File.Delete(spool); throw; }
     }
@@ -243,9 +253,35 @@ public sealed class PingEngine : IAsyncDisposable
     public Task DeleteMessageAsync(string id)
     {
         if (sends.TryGetValue(id, out var cancel)) cancel.Cancel();
-        return MutateAsync(s => s.Messages.RemoveAll(x => x.Id == id));
+        return RemoveMessagesAsync(m => m.Id == id);
     }
-    public Task ClearHistoryAsync() => MutateAsync(s => s.Messages.RemoveAll(m => m.State is DeliveryState.Delivered or DeliveryState.Cancelled));
+    public Task ClearHistoryAsync() => RemoveMessagesAsync(m => m.State is DeliveryState.Delivered or DeliveryState.Cancelled);
+
+    private string Outbox => Path.Combine(options.DataDirectory, "Outbox");
+    private async Task RemoveMessagesAsync(Func<ChatMessage, bool> remove)
+    {
+        string?[] copies = [];
+        await MutateAsync(s => { copies = s.Messages.Where(m => m.Outgoing && remove(m)).Select(m => m.LocalPath).Distinct().ToArray(); s.Messages.RemoveAll(m => remove(m)); });
+        foreach (var path in copies) RemoveCopy(path);
+    }
+    /// <summary>
+    /// Deletes Ping's own copy of a sent file once no message uses it. Until then the copy serves previews, Open, Forward and Send again,
+    /// and a file sent to several devices shares one copy. Received files and the user's originals are never in the outbox.
+    /// </summary>
+    private void RemoveCopy(string? path)
+    {
+        if (path is null || !string.Equals(Path.GetFileName(Path.GetDirectoryName(path)), "Outbox", StringComparison.Ordinal)) return;
+        var copy = Path.Combine(Outbox, Path.GetFileName(path));
+        lock (stateLock) if (state.Messages.Any(m => m.Outgoing && m.LocalPath is not null && Path.GetFileName(m.LocalPath) == Path.GetFileName(copy))) return;
+        // A copy still open in a transfer is removed when that ends, or at the next start.
+        try { File.Delete(copy); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+    /// <summary>Clears copies left by earlier versions, a crash, or a file that was open when its message was deleted.</summary>
+    private void RemoveUnusedCopies()
+    {
+        try { foreach (var copy in Directory.GetFiles(Outbox)) RemoveCopy(copy); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
 
     private async Task AcceptAsync(CancellationToken ct)
     {
@@ -328,7 +364,7 @@ public sealed class PingEngine : IAsyncDisposable
                     case "Collect":
                         Note(remoteId, packet);
                         timeout.CancelAfter(Timeout.InfiniteTimeSpan);
-                        while (ClaimFor(remoteId, ct) is { } next) if (!await SendQueuedAsync(next.Message, next.Cancel, tls)) return;
+                        while ((ClaimNext(remoteId, false, false, ct) ?? ClaimNext(remoteId, true, false, ct)) is { } next) if (!await SendQueuedAsync(next.Message, next.Cancel, tls)) return;
                         timeout.CancelAfter(TimeSpan.FromSeconds(20));
                         await Wire.WriteAsync(tls, new Packet { Type = "Ack" }, timeout.Token);
                         break;
@@ -352,20 +388,36 @@ public sealed class PingEngine : IAsyncDisposable
                     case "Text":
                         if (packet.Message is not { } m || m.Kind is not (MessageKind.Text or MessageKind.Code) || m.Text is null || Encoding.UTF8.GetByteCount(m.Text) > 262144) throw new InvalidDataException("Invalid message.");
                         ValidateMessageId(m.Id);
-                        var received = new ChatMessage { Id = m.Id, PeerId = remoteId, Outgoing = false, Kind = m.Kind, Text = m.Text, Created = DateTimeOffset.UtcNow, State = DeliveryState.Delivered, ReplyTo = m.ReplyTo, Unread = true };
+                        var received = new ChatMessage { Id = m.Id, PeerId = remoteId, Outgoing = false, Kind = m.Kind, Text = m.Text, Created = SentAt(packet), State = DeliveryState.Delivered, ReplyTo = m.ReplyTo, Unread = true };
                         var added = false;
-                        await MutateAsync(s => { if (!s.Peers.Any(p => p.Id == remoteId)) throw new AuthenticationException(); var key = remoteId + ":" + received.Id; if (!s.ReceivedIds.Contains(key) && !s.Messages.Any(x => x.Id == received.Id && x.PeerId == remoteId)) { s.Messages.Add(received); added = true; } s.ReceivedIds.Add(key); });
+                        await MutateAsync(s => { if (!s.Peers.Any(p => p.Id == remoteId)) throw new AuthenticationException(); var key = remoteId + ":" + received.Id; if (!s.ReceivedIds.Contains(key) && !s.Messages.Any(x => x.Id == received.Id && x.PeerId == remoteId)) {
+                            // Text arrives in the order it was sent. Network delay must not make two quick messages swap places.
+                            if (s.Messages.LastOrDefault(x => x.PeerId == remoteId && !x.Outgoing && x.Kind != MessageKind.File) is { } last && last.Created >= received.Created && last.Created - received.Created < TimeSpan.FromSeconds(2)) received.Created = last.Created.AddTicks(1);
+                            s.Messages.Add(received); added = true;
+                        } s.ReceivedIds.Add(key); });
                         await Wire.WriteAsync(tls, new Packet { Type = "Ack" }, timeout.Token);
                         if (added) MessageReceived?.Invoke(received);
                         break;
                     case "File":
-                        await ReceiveFileAsync(tls, packet.Message ?? throw new InvalidDataException("Missing file details."), remoteId, timeout);
+                        await ReceiveFileAsync(tls, packet.Message ?? throw new InvalidDataException("Missing file details."), SentAt(packet), remoteId, timeout);
                         break;
                     default: throw new InvalidDataException("Unsupported operation.");
                 }
     }
 
-    private async Task ReceiveFileAsync(SslStream tls, ChatMessage offered, string peerId, CancellationTokenSource timeout)
+    /// <summary>
+    /// When a message was sent, by this device's clock. The sender reports its own clock too, so only the age is used and a wrong clock
+    /// does not matter. Older versions do not report it; their messages get the arrival time.
+    /// </summary>
+    internal static DateTimeOffset SentAt(Packet packet)
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (packet.Clock is not { } clock || packet.Message is not { } message) return now;
+        var age = clock - message.Created;
+        return age > TimeSpan.Zero && age < TimeSpan.FromDays(365) ? now - age : now;
+    }
+
+    private async Task ReceiveFileAsync(SslStream tls, ChatMessage offered, DateTimeOffset sentAt, string peerId, CancellationTokenSource timeout)
     {
         ValidateMessageId(offered.Id); ValidateFileName(offered.FileName ?? "");
         if (offered.Size < 0 || offered.Sha256?.Length != 64 || !offered.Sha256.All(Uri.IsHexDigit)) throw new InvalidDataException("Invalid file metadata.");
@@ -383,7 +435,7 @@ public sealed class PingEngine : IAsyncDisposable
             Directory.CreateDirectory(destination);
             var filePath = existing?.LocalPath ?? Path.Combine(destination, offered.Id + "-" + offered.FileName);
             var partial = filePath + ".ping-part";
-            var message = existing ?? new ChatMessage { Id = offered.Id, PeerId = peerId, Kind = MessageKind.File, FileName = offered.FileName, LocalPath = filePath, Text = offered.FileName!, Size = offered.Size, Sha256 = offered.Sha256, State = DeliveryState.Sending, Unread = true };
+            var message = existing ?? new ChatMessage { Id = offered.Id, PeerId = peerId, Kind = MessageKind.File, FileName = offered.FileName, LocalPath = filePath, Text = offered.FileName!, Size = offered.Size, Sha256 = offered.Sha256, Created = sentAt, State = DeliveryState.Sending, Unread = true };
             await MutateAsync(s => { if (!s.Peers.Any(p => p.Id == peerId)) throw new AuthenticationException(); if (existing is null) s.Messages.Add(message); else s.Messages.Single(m => m.Id == message.Id && m.PeerId == peerId).State = DeliveryState.Sending; });
             long offset;
             await using (var file = new FileStream(partial, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None, 65536, true))
@@ -422,50 +474,113 @@ public sealed class PingEngine : IAsyncDisposable
         }
     }
 
+    private readonly List<(AssistantAsk Ask, TaskCompletionSource<bool> Answer)> asks = [];
+    internal TimeSpan AssistantWait = TimeSpan.FromSeconds(45);
+    /// <summary>Raised when an assistant wants to send something. Only a window that can ask the user may listen: without one, nothing is sent.</summary>
+    public event Action? AssistantAsked;
+    public IReadOnlyList<AssistantAsk> AssistantAsks { get { lock (asks) return asks.Select(a => a.Ask).ToArray(); } }
+    public void AnswerAssistant(string id, bool allow)
+    {
+        lock (asks) asks.FirstOrDefault(a => a.Ask.Id == id).Answer?.TrySetResult(allow);
+    }
+    /// <summary>Waits for the user's decision. Null means nobody answered in time.</summary>
+    internal async Task<bool?> AskUserAsync(AssistantAsk ask, CancellationToken ct)
+    {
+        if (AssistantAsked is null) throw new InvalidOperationException("Ping has no window open to ask the user. Ask them to open Ping, then try again.");
+        var answer = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (asks)
+        {
+            if (asks.Count >= 10) throw new InvalidOperationException("Too many requests are already waiting for the user in Ping.");
+            asks.Add((ask, answer));
+        }
+        try
+        {
+            AssistantAsked?.Invoke();
+            Notify();
+            return await answer.Task.WaitAsync(AssistantWait, ct);
+        }
+        catch (TimeoutException) { return null; }
+        finally { lock (asks) asks.RemoveAll(a => a.Ask.Id == ask.Id); Notify(); }
+    }
+
     private readonly ConcurrentDictionary<string, DateTimeOffset> retries = new();
+    private readonly ConcurrentDictionary<(string Peer, bool Files), byte> lanes = new();
+    private readonly object claimLock = new();
     private async Task ProcessQueueAsync(CancellationToken ct)
     {
         var heartbeat = DateTimeOffset.MinValue;
+        var greeting = Task.CompletedTask;
         try
         {
             while (!ct.IsCancellationRequested)
             {
-                var snapshot = Snapshot;
-                foreach (var message in snapshot.Messages.Where(m => m.Outgoing && m.State is DeliveryState.Pending or DeliveryState.Failed))
-                {
-                    if (retries.TryGetValue(message.Id, out var next) && next > DateTimeOffset.UtcNow) continue;
-                    if (FindPeer(message.PeerId) is null || sends.ContainsKey(message.Id)) continue;
-                    // This device cannot dial, so the other one collects the message on its next visit.
-                    if (IsOnFallback(message.PeerId) && fallback?.CanDial != true) continue;
-                    // Bound concurrent transfers; text for another device can still proceed.
-                    if (sends.Count >= 2) break;
-                    var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                    if (sends.TryAdd(message.Id, cancel)) _ = SendQueuedAsync(message, cancel);
-                    else cancel.Dispose();
-                }
-                if (greetNow || heartbeat < DateTimeOffset.UtcNow.AddSeconds(resting ? -30 : -8))
+                (string Peer, bool Files)[] waiting;
+                lock (stateLock) waiting = state.Messages.Where(m => m.Outgoing && m.State is DeliveryState.Pending or DeliveryState.Failed).Select(m => (m.PeerId, m.Kind == MessageKind.File)).Distinct().ToArray();
+                // Every device has its own lanes, so one that does not answer never holds up another.
+                foreach (var lane in waiting) if (CanSendTo(lane.Peer) && lanes.TryAdd(lane, 0)) _ = DrainAsync(lane, ct);
+                if (greeting.IsCompleted && (greetNow || heartbeat < DateTimeOffset.UtcNow.AddSeconds(resting ? -30 : -8)))
                 {
                     var everyone = greetNow;
                     greetNow = false;
                     heartbeat = DateTimeOffset.UtcNow;
-                    await Task.WhenAll(snapshot.Peers.Where(p => everyone || IsDue(p.Id)).Select(p => RefreshPeerAsync(p, ct)));
-                    Notify();
+                    // Runs beside the queue: a device that is gone takes seconds to give up on.
+                    greeting = GreetAsync(everyone, ct);
                 }
                 await Task.Delay(resting ? 2000 : 500, ct);
             }
         }
         catch (OperationCanceledException) { }
+        await greeting;
+    }
+    private async Task GreetAsync(bool everyone, CancellationToken ct)
+    {
+        try
+        {
+            await Task.WhenAll(Snapshot.Peers.Where(p => everyone || IsDue(p.Id)).Select(p => RefreshPeerAsync(p, ct)));
+            Notify();
+        }
+        catch (Exception ex) { DiagnosticError?.Invoke(ex); }
+    }
+    // A device on the fallback that this one cannot dial collects its messages on its next visit.
+    private bool CanSendTo(string id) => FindPeer(id) is not null && (!IsOnFallback(id) || fallback?.CanDial == true);
+
+    /// <summary>Sends what waits for one device, one item at a time. Files have their own lane, so text never waits for a large file.</summary>
+    private async Task DrainAsync((string Peer, bool Files) lane, CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested && CanSendTo(lane.Peer) && ClaimNext(lane.Peer, lane.Files, true, ct) is { } next) await SendQueuedAsync(next.Message, next.Cancel);
+        }
+        catch (Exception ex) { DiagnosticError?.Invoke(ex); }
+        finally { lanes.TryRemove(lane, out _); }
     }
 
-    private (ChatMessage Message, CancellationTokenSource Cancel)? ClaimFor(string peerId, CancellationToken ct)
+    /// <summary>
+    /// Reserves the next item for a device. Text keeps its order, so it waits behind an earlier text that is being sent or retried.
+    /// A file that failed is passed over instead, because one bad file must not hold up the others.
+    /// </summary>
+    private (ChatMessage Message, CancellationTokenSource Cancel)? ClaimNext(string peerId, bool files, bool afterRetryDelay, CancellationToken ct)
     {
-        foreach (var message in Snapshot.Messages.Where(m => m.Outgoing && m.PeerId == peerId && m.State is DeliveryState.Pending or DeliveryState.Failed))
+        lock (claimLock)
         {
-            var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            if (sends.TryAdd(message.Id, cancel)) return (message, cancel);
-            cancel.Dispose();
+            ChatMessage[] waiting;
+            lock (stateLock) waiting = state.Messages.Where(m => m.Outgoing && m.PeerId == peerId && m.Kind == MessageKind.File == files && m.State is DeliveryState.Pending or DeliveryState.Sending or DeliveryState.Failed).ToArray();
+            foreach (var message in waiting)
+            {
+                var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                var busy = afterRetryDelay && message.State != DeliveryState.Sending && retries.TryGetValue(message.Id, out var next) && next > DateTimeOffset.UtcNow;
+                if (!busy && sends.TryAdd(message.Id, cancel))
+                {
+                    // It may have been delivered, paused or deleted since the list was made.
+                    lock (stateLock) if (state.Messages.FirstOrDefault(m => m.Id == message.Id && m.Outgoing) is { State: DeliveryState.Pending or DeliveryState.Failed } current) return (current with { }, cancel);
+                    sends.TryRemove(message.Id, out _);
+                }
+                else busy = true;
+                cancel.Dispose();
+                if (busy && !files) return null;
+            }
+            return null;
         }
-        return null;
     }
 
     /// <summary>Sends one message on its own connection, or on <paramref name="open"/> when the other device came to collect.</summary>
@@ -479,7 +594,7 @@ public sealed class PingEngine : IAsyncDisposable
             await using var own = open is null ? await OpenAsync(peer, cancel.Token) : null;
             var tls = open ?? own!;
             var wireMessage = message with { LocalPath = null, Error = null, PeerId = "", Pinned = false };
-            await Wire.WriteAsync(tls, new Packet { Type = message.Kind == MessageKind.File ? "File" : "Text", Message = wireMessage }, cancel.Token);
+            await Wire.WriteAsync(tls, new Packet { Type = message.Kind == MessageKind.File ? "File" : "Text", Message = wireMessage, Clock = DateTimeOffset.UtcNow }, cancel.Token);
             var response = await Wire.ReadAsync(tls, cancel.Token);
             if (message.Kind == MessageKind.File && response.Type != "Complete")
             {
@@ -509,7 +624,7 @@ public sealed class PingEngine : IAsyncDisposable
             await MutateAsync(s => { var m = s.Messages.FirstOrDefault(x => x.Id == message.Id); if (m is not null && m.State == DeliveryState.Sending) { m.State = DeliveryState.Pending; m.Error = "Waiting for device. Ping will retry automatically."; } });
             return false;
         }
-        finally { sends.TryRemove(message.Id, out _); progress.TryRemove(message.Id, out _); cancel.Dispose(); Notify(); }
+        finally { sends.TryRemove(message.Id, out _); progress.TryRemove(message.Id, out _); cancel.Dispose(); if (message.Kind == MessageKind.File) RemoveCopy(message.LocalPath); Notify(); }
     }
 
     private async Task<bool> ProbeAsync(Peer peer, CancellationToken ct)
@@ -751,7 +866,7 @@ public sealed class PingEngine : IAsyncDisposable
         if (Interlocked.Exchange(ref disposed, 1) != 0) return;
         lifetime.Cancel(); listener?.Stop();
         foreach (var cancel in sends.Values) cancel.Cancel();
-        foreach (var task in new[] { acceptLoop, queueLoop, discoveryLoop }.OfType<Task>())
+        foreach (var task in new[] { acceptLoop, queueLoop, discoveryLoop, assistantLoop }.OfType<Task>())
             try { await task; } catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or SocketException) { }
         await Task.WhenAll(handlers.Values);
         var wait = Stopwatch.StartNew();

@@ -297,6 +297,169 @@ await Test("Beacons reach every private network and its gateway", () =>
     });
     await phone.DisposeAsync(); await pc.DisposeAsync();
 }
+{
+    string Dir(string name)=>Path.Combine(root,name); string[] Copies(string name)=>Directory.GetFiles(Path.Combine(Dir(name),"Outbox"));
+    var hereSecrets=new MemorySecrets(); var goneSecrets=new MemorySecrets(); PingEngine Make(string name,MemorySecrets secrets,int port=0)=>new(new EngineOptions(Dir(name),port,false,"127.0.0.1"),secrets);
+    var me=Make("me",hereSecrets); var near=Make("near",new MemorySecrets()); var gone=Make("gone",goneSecrets);
+    await me.StartAsync(); await near.StartAsync(); await gone.StartAsync();
+    await me.PairAsync(near.CreateInvitation("127.0.0.1")); await me.PairAsync(gone.CreateInvitation("127.0.0.1"));
+    var (nearId,goneId,gonePort)=(near.DeviceId,gone.DeviceId,gone.Port);
+    await Test("Quick messages arrive in the order they were sent", async () =>
+    {
+        for(var i=0;i<40;i++) await me.SendTextAsync([nearId],$"order {i}");
+        await Wait(()=>near.Snapshot.Messages.Count(m=>m.Text.StartsWith("order "))==40,20000);
+        var expected=Enumerable.Range(0,40).Select(i=>$"order {i}").ToArray(); var got=near.Snapshot.Messages.Where(m=>m.Text.StartsWith("order ")).ToArray();
+        Assert(got.Select(m=>m.Text).SequenceEqual(expected),"Arrived out of order"); Assert(got.OrderBy(m=>m.Created).Select(m=>m.Text).SequenceEqual(expected),"Shown out of order");
+    });
+    await gone.DisposeAsync();
+    for(var i=0;i<12;i++) await me.SendTextAsync([goneId],$"for later {i}");
+    await me.QueueFileAsync([goneId],"later.bin",new MemoryStream(new byte[1000]));
+    var queued=DateTimeOffset.UtcNow;
+    await Test("A device that is closed does not hold up messages to others", async () =>
+    {
+        await Task.Delay(1500); await me.SendTextAsync([nearId],"past the closed one");
+        await Wait(()=>near.Snapshot.Messages.Any(m=>m.Text=="past the closed one"),3000);
+    });
+    await Test("A device that stops answering does not hold up messages to others", async () =>
+    {
+        // Accepts connections and then says nothing, like a frozen computer.
+        using var silent=new TcpListener(System.Net.IPAddress.Loopback,gonePort); silent.Start(); await Task.Delay(9000);
+        for(var i=0;i<4;i++) { await me.SendTextAsync([nearId],$"past the silent one {i}"); await Wait(()=>near.Snapshot.Messages.Any(m=>m.Text==$"past the silent one {i}"),2500); await Task.Delay(1500); }
+    });
+    await Test("Messages that waited arrive in order with the time they were sent", async () =>
+    {
+        gone=Make("gone",goneSecrets,gonePort); await gone.StartAsync();
+        await Wait(()=>gone.Snapshot.Messages.Count(m=>m.State==DeliveryState.Delivered)==13,45000);
+        var got=gone.Snapshot.Messages.Where(m=>m.Kind==MessageKind.Text).OrderBy(m=>m.Created).ToArray();
+        Assert(got.Select(m=>m.Text).SequenceEqual(Enumerable.Range(0,12).Select(i=>$"for later {i}")),"Out of order");
+        Assert(gone.Snapshot.Messages.All(m=>m.Created<queued.AddSeconds(1)),"Arrival time shown instead of sent time");
+    });
+    await Test("Sent time does not depend on the other device's clock", () =>
+    {
+        foreach(var wrong in new[]{TimeSpan.FromHours(-9),TimeSpan.Zero,TimeSpan.FromDays(400)})
+        {
+            var clock=DateTimeOffset.UtcNow+wrong; var sent=PingEngine.SentAt(new Packet{Clock=clock,Message=new ChatMessage{Created=clock.AddMinutes(-10)}});
+            Assert((DateTimeOffset.UtcNow.AddMinutes(-10)-sent).Duration()<TimeSpan.FromSeconds(5),"Wrong sent time");
+        }
+        foreach(var packet in new[]{new Packet{Message=new ChatMessage{Created=DateTimeOffset.UtcNow.AddDays(-3)}},new Packet{Clock=DateTimeOffset.UtcNow,Message=new ChatMessage{Created=DateTimeOffset.UtcNow.AddDays(3)}}}) Assert((DateTimeOffset.UtcNow-PingEngine.SentAt(packet)).Duration()<TimeSpan.FromSeconds(5),"Implausible time was used");
+        return Task.CompletedTask;
+    });
+    await Test("Copies of sent files are removed with the last message that uses them", async () =>
+    {
+        await me.ClearHistoryAsync(); Assert(Copies("me").Length==0,"Copy left after clearing history");
+        await me.QueueFileAsync([nearId,goneId],"shared.bin",new MemoryStream(new byte[5000]));
+        await Wait(()=>me.Snapshot.Messages.Count(m=>m.FileName=="shared.bin" && m.State==DeliveryState.Delivered)==2);
+        var ids=me.Snapshot.Messages.Where(m=>m.FileName=="shared.bin").Select(m=>m.Id).ToArray();
+        Assert(Copies("me").Length==1,"The copy must stay available for previews and forwarding");
+        await me.DeleteMessageAsync(ids[0]); Assert(Copies("me").Length==1,"Copy removed while another message uses it");
+        await me.DeleteMessageAsync(ids[1]); Assert(Copies("me").Length==0,"Copy left after deleting its messages");
+        Assert(File.Exists(near.Snapshot.Messages.Single(m=>m.FileName=="shared.bin").LocalPath),"The received file was removed");
+        await near.ClearHistoryAsync(); Assert(Directory.GetFiles(Path.Combine(Dir("near"),"Downloads"),"*shared.bin",SearchOption.AllDirectories).Length==1,"Clearing history removed a received file");
+    });
+    await Test("A file that cannot be sent does not hold up the next one", async () =>
+    {
+        await me.QueueFileAsync([nearId],"broken.bin",new MemoryStream(new byte[100]),startPaused:true); var broken=me.Snapshot.Messages.Single(m=>m.FileName=="broken.bin");
+        File.Delete(broken.LocalPath!); await me.SetTransferStateAsync(broken.Id,DeliveryState.Pending);
+        await me.QueueFileAsync([nearId],"fine.bin",new MemoryStream(new byte[100]));
+        await Wait(()=>near.Snapshot.Messages.Any(m=>m.FileName=="fine.bin" && m.State==DeliveryState.Delivered)); await me.DeleteMessageAsync(broken.Id);
+    });
+    await Test("Startup removes unused copies and keeps queued ones", async () =>
+    {
+        await gone.DisposeAsync(); await me.ClearHistoryAsync(); await me.QueueFileAsync([goneId],"waiting.bin",new MemoryStream(new byte[700])); await me.DisposeAsync();
+        await File.WriteAllTextAsync(Path.Combine(Dir("me"),"Outbox",Guid.NewGuid().ToString("N")),"left by an earlier version");
+        me=Make("me",hereSecrets); await me.StartAsync();
+        var waiting=me.Snapshot.Messages.Single(m=>m.FileName=="waiting.bin"); Assert(Copies("me").SequenceEqual([waiting.LocalPath!]),"Wrong copies kept");
+        gone=Make("gone",goneSecrets,gonePort); await gone.StartAsync(); await Wait(()=>gone.Snapshot.Messages.Any(m=>m.FileName=="waiting.bin" && m.State==DeliveryState.Delivered),20000);
+    });
+    await me.DisposeAsync(); await near.DisposeAsync(); await gone.DisposeAsync();
+}
+{
+    string Dir(string name)=>Path.Combine(root,name); var home=Path.Combine(Dir("assistant"),"Data","Ping");
+    var here=new PingEngine(new EngineOptions(home,0,false,"127.0.0.1",true,Dir("assistant")),new MemorySecrets()); var phone=new PingEngine(new EngineOptions(Dir("assistant-phone"),0,false,"127.0.0.1"),new MemorySecrets());
+    // Speaks to the helper exactly as an assistant does: JSON lines in, JSON lines out.
+    async Task<JsonElement[]> Talk(params string[] lines)
+    {
+        using var input=new MemoryStream(Encoding.UTF8.GetBytes(string.Join("\n",lines)+"\n")); using var output=new MemoryStream(); await AssistantHelper.RunAsync(home,input,output);
+        return Encoding.UTF8.GetString(output.ToArray()).Split('\n',StringSplitOptions.RemoveEmptyEntries).Select(l=>JsonDocument.Parse(l).RootElement).ToArray();
+    }
+    async Task<(string Text,bool Failed)> Call(string tool,object arguments)
+    {
+        var result=(await Talk(JsonSerializer.Serialize(new{jsonrpc="2.0",id=7,method="tools/call",@params=new{name=tool,arguments}}))).Single().GetProperty("result");
+        return (result.GetProperty("content")[0].GetProperty("text").GetString()!,result.GetProperty("isError").GetBoolean());
+    }
+    await Test("The assistant helper follows the protocol and offers only three actions", async () =>
+    {
+        var hello=(await Talk("{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}","{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")).Single();
+        Assert(hello.GetProperty("id").GetString()=="a" && hello.GetProperty("result").GetProperty("protocolVersion").GetString()=="2025-06-18","Handshake failed");
+        var tools=(await Talk("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}")).Single().GetProperty("result").GetProperty("tools").EnumerateArray().Select(t=>t.GetProperty("name").GetString()).ToArray();
+        Assert(tools.SequenceEqual(["list_devices","send_text","send_file"]),"Unexpected tools");
+        int Code(JsonElement e)=>e.GetProperty("error").GetProperty("code").GetInt32();
+        Assert(Code((await Talk("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"resources/list\"}")).Single())==-32601 && Code((await Talk("nonsense")).Single())==-32700,"Wrong error");
+    });
+    await Test("An assistant needs a running Ping and the user's permission", async () =>
+    {
+        var closed=await Call("list_devices",new{}); Assert(closed.Failed && closed.Text.Contains("not running"),"Missing hint that Ping is closed");
+        await here.StartAsync(); await phone.StartAsync(); await here.PairAsync(phone.CreateInvitation("127.0.0.1")); await here.RenamePeerAsync(phone.DeviceId,"My Phone");
+        var refused=await Call("send_text",new{device="My Phone",text="not allowed"}); Assert(refused.Failed && refused.Text.Contains("turned off") && here.Snapshot.Messages.Count==0,"Sent without permission");
+        await here.UpdateSettingsAsync(here.Snapshot.Settings with { AssistantAccess=true });
+        var list=await Call("list_devices",new{}); Assert(!list.Failed && list.Text.Contains("My Phone") && list.Text.Contains("online"),"Device not listed");
+    });
+    await Test("Nothing an assistant asks for is sent without the user's approval", async () =>
+    {
+        async Task<AssistantAsk> Asked() { await Wait(()=>here.AssistantAsks.Count>0); return here.AssistantAsks[0]; }
+        var noWindow=await Call("send_text",new{device="My Phone",text="nobody there"}); Assert(noWindow.Failed && noWindow.Text.Contains("no window"),noWindow.Text);
+        void Window(){} here.AssistantAsked+=Window;
+        var call=Call("send_text",new{device="My Phone",text="refuse me"}); var ask=await Asked();
+        Assert(ask.Content=="refuse me" && ask.PeerId==here.Snapshot.Peers.Single().Id && here.Snapshot.Messages.Count==0,"Wrong question, or sent before the answer");
+        here.AnswerAssistant("something else",true); Assert(here.AssistantAsks.Count==1,"A different answer was accepted");
+        here.AnswerAssistant(ask.Id,false); var no=await call; Assert(no.Failed && no.Text.Contains("chose not to"),no.Text);
+        here.AssistantWait=TimeSpan.FromMilliseconds(400); var late=await Call("send_text",new{device="My Phone",text="ignore me"}); Assert(late.Failed && late.Text.Contains("did not answer") && here.AssistantAsks.Count==0,late.Text); here.AssistantWait=TimeSpan.FromSeconds(45);
+        call=Call("send_text",new{device="My Phone",text="too late"}); ask=await Asked(); await here.UpdateSettingsAsync(here.Snapshot.Settings with { AssistantAccess=false }); here.AnswerAssistant(ask.Id,true);
+        Assert((await call).Failed,"Sent after the setting was turned off"); await here.UpdateSettingsAsync(here.Snapshot.Settings with { AssistantAccess=true });
+        var path=Path.Combine(root,"approved.txt"); await File.WriteAllTextAsync(path,"approved"); var file=Call("send_file",new{device="My Phone",path}); ask=await Asked();
+        Assert(ask.Kind==MessageKind.File && ask.Content==path && ask.Size==8,"The question does not show the real file");
+        if(OperatingSystem.IsWindows()) await ThrowsAny(()=>File.WriteAllTextAsync(path,"swapped!"));
+        here.AnswerAssistant(ask.Id,true); Assert(!(await file).Failed,"Approved file was not sent");
+        Assert(await File.ReadAllTextAsync(phone.Snapshot.Messages.Single(m=>m.FileName=="approved.txt").LocalPath!)=="approved" && phone.Snapshot.Messages.Count==1,"Something unapproved arrived");
+        here.AssistantAsked-=Window; here.AssistantAsked+=()=>{ foreach(var next in here.AssistantAsks) here.AnswerAssistant(next.Id,true); };
+    });
+    await Test("An assistant can send text and files", async () =>
+    {
+        var text=await Call("send_text",new{device="my phone",text="Grüße 👋\nline two"}); Assert(!text.Failed && text.Text.Contains("delivered"),text.Text);
+        Assert(phone.Snapshot.Messages.Any(m=>m.Text=="Grüße 👋\nline two" && !m.Outgoing),"Text differs");
+        var bytes=RandomNumberGenerator.GetBytes(300_000); var path=Path.Combine(root,"holiday photo.bin"); await File.WriteAllBytesAsync(path,bytes);
+        var file=await Call("send_file",new{device=here.Snapshot.Peers.Single().Id[..12],path}); Assert(!file.Failed && file.Text.Contains("delivered"),file.Text);
+        Assert((await File.ReadAllBytesAsync(phone.Snapshot.Messages.Single(m=>m.FileName=="holiday photo.bin").LocalPath!)).SequenceEqual(bytes) && File.Exists(path),"File differs or the original is gone");
+    });
+    await Test("An assistant gets clear errors and cannot send Ping's own data", async () =>
+    {
+        var count=here.Snapshot.Messages.Count;
+        foreach(var (arguments,expected) in new (object,string)[]{(new{device="Tablet",path=Path.Combine(root,"holiday photo.bin")},"My Phone"),(new{device="My Phone",path="notes.txt"},"full path"),(new{device="My Phone",path=Path.Combine(root,"missing.txt")},"no file"),(new{device="My Phone",path=root},"folder"),(new{device="My Phone",path=Path.Combine(home,"history.ping")},"own data"),(new{device="My Phone"},"full path")})
+        { var answer=await Call("send_file",arguments); Assert(answer.Failed && answer.Text.Contains(expected),answer.Text); }
+        Assert((await Call("send_text",new{text="to whom?"})).Failed && here.Snapshot.Messages.Count==count,"Something was queued");
+    });
+    await Test("An assistant cannot reach Ping's keys, but can send a download", async () =>
+    {
+        // The Windows app keeps its keys in a folder beside the data folder.
+        var keys=Path.Combine(Dir("assistant"),"Settings"); Directory.CreateDirectory(keys); var key=Path.Combine(keys,"securestorage.dat"); await File.WriteAllTextAsync(key,"secret");
+        var tries=new List<string>{key,Path.Combine(home,"Downloads","..","..","..","Settings","securestorage.dat"),Path.Combine(home,"Downloads","..","history.ping")};
+        if(OperatingSystem.IsWindows())
+        {
+            var link=Path.Combine(root,"shortcut"); using var make=System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe",$"/c mklink /J \"{link}\" \"{keys}\""){CreateNoWindow=true,RedirectStandardOutput=true})!; await make.WaitForExitAsync();
+            Assert(File.Exists(Path.Combine(link,"securestorage.dat")),"The test link was not made"); tries.Add(Path.Combine(link,"securestorage.dat")); tries.Add(@"\\?\"+key); tries.Add(key.ToUpperInvariant());
+        }
+        var count=here.Snapshot.Messages.Count;
+        foreach(var path in tries) { var answer=await Call("send_file",new{device="My Phone",path}); Assert(answer.Failed && (answer.Text.Contains("own data") || answer.Text.Contains("normal file path")),path+": "+answer.Text); }
+        Assert(here.Snapshot.Messages.Count==count,"A key file was queued");
+        var download=Path.Combine(home,"Downloads","received.txt"); await File.WriteAllTextAsync(download,"fine"); var sent=await Call("send_file",new{device="My Phone",path=download}); Assert(!sent.Failed,sent.Text);
+    });
+    await Test("An assistant is told when a device is offline", async () =>
+    {
+        var phoneId=phone.DeviceId; await phone.DisposeAsync(); await Wait(()=>!here.IsOnline(phoneId),30000);
+        var later=await Call("send_text",new{device="My Phone",text="for later"}); Assert(!later.Failed && later.Text.Contains("offline") && later.Text.Contains("queued"),later.Text);
+    });
+    await here.DisposeAsync();
+}
 await b.DisposeAsync();
 Directory.CreateDirectory("TestResults");
 await File.WriteAllTextAsync("TestResults/results.json",JsonSerializer.Serialize(results.Select(r=>new {name=r.Name,passed=r.Passed,error=r.Error}),new JsonSerializerOptions { WriteIndented=true }));

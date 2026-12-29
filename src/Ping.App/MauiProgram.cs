@@ -32,7 +32,7 @@ public static class MauiProgram
 #endif
         var port = int.TryParse(Environment.GetEnvironmentVariable("PING_PORT"), out var custom) ? custom : 47821;
         // A custom data folder keeps its own keys, so it can never replace the real device identity.
-        builder.Services.AddSingleton(new PingEngine(new EngineOptions(DataDirectory, port), CustomData is null ? new MauiSecrets() : null, Fallback()));
+        builder.Services.AddSingleton(new PingEngine(new EngineOptions(DataDirectory, port, Assistants: OperatingSystem.IsWindows(), AppDirectory: OperatingSystem.IsWindows() ? Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(FileSystem.AppDataDirectory)) : null), CustomData is null ? new MauiSecrets() : null, Fallback()));
         builder.Services.AddMauiBlazorWebView();
         builder.Services.AddSingleton<NativeLifetime>();
         builder.Services.AddSingleton<IDeviceActions, NativeActions>();

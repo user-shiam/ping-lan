@@ -48,6 +48,8 @@ public sealed record PingSettings
     public bool RunInBackground { get; set; } = true;
     public bool DesktopNotifications { get; set; } = true;
     public bool Sounds { get; set; } = true;
+    /// <summary>Lets assistants such as Claude and Codex on this computer list devices and send. Off until the user allows it.</summary>
+    public bool AssistantAccess { get; set; }
 }
 
 public sealed record AppState
@@ -60,8 +62,11 @@ public sealed record AppState
 
 public sealed record NearbyDevice(string Id, string Name, string Platform, string Host, int Port, DateTimeOffset Seen);
 public sealed record TransferProgress(long Bytes, long Total, double BytesPerSecond);
+/// <summary>Something an assistant wants to send, waiting for the user. <paramref name="Content"/> is the text itself, or the full path of the file.</summary>
+public sealed record AssistantAsk(string Id, string PeerId, MessageKind Kind, string Content, long Size);
 public sealed record PairingInvitation(int Version, string Host, int Port, string Fingerprint, string Token, string Name, DateTimeOffset Expires);
-public sealed record EngineOptions(string DataDirectory, int Port = 47821, bool Discovery = true, string? ListenAddress = null);
+/// <param name="AppDirectory">The folder that holds everything the app stores, including its keys, when that is wider than the data folder.</param>
+public sealed record EngineOptions(string DataDirectory, int Port = 47821, bool Discovery = true, string? ListenAddress = null, bool Assistants = false, string? AppDirectory = null);
 
 internal sealed record Packet
 {
@@ -79,4 +84,6 @@ internal sealed record Packet
     public string? Bluetooth { get; init; }
     /// <summary>Set while nobody is looking at the sending device, to ask for fewer check-ins. Older versions ignore it.</summary>
     public bool Resting { get; init; }
+    /// <summary>The sender's time when a message leaves, so the receiver can tell how old it is. Older versions ignore it.</summary>
+    public DateTimeOffset? Clock { get; init; }
 }

@@ -22,6 +22,8 @@ public interface IDeviceActions
     Task TurnOnBluetoothAsync() => Task.CompletedTask;
     Task<string?> ScanQrAsync() => Task.FromResult<string?>(null);
     bool TakePendingQuickPing() => false;
+    /// <summary>Brings Ping in front of other apps, because a question needs an answer.</summary>
+    Task ShowWindowAsync() => Task.CompletedTask;
     Task HideWindowAsync() => Task.CompletedTask;
     Task QuitAsync() => Task.CompletedTask;
     Task OpenFileAsync(string path, string name);

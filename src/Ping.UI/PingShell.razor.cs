@@ -54,6 +54,7 @@ public partial class PingShell
             if (DeviceActions.TakePendingQuickPing()) OpenQuick();
             DeviceActions.ShareReceived += OnShareReceived;
             DeviceActions.ChatRequested += OnChatRequested;
+            Engine.AssistantAsked += OnAssistantAsked;
             await ShowRequestedChat();
             await ShowShared();
         }
@@ -101,6 +102,21 @@ public partial class PingShell
             StateHasChanged();
         });
     }
+    // An assistant may send only what someone approves here. The button stays off for a moment, so a click or key meant for
+    // something else cannot land on it when the question appears.
+    private string? approvable;
+    private void OnAssistantAsked() { if (!disposed) _ = InvokeAsync(async () => { try { await DeviceActions.ShowWindowAsync(); } catch (Exception ex) { ShowToast("Ping couldn’t come to the front: " + ex.Message, true); } StateHasChanged(); }); }
+    private bool Approvable(string id)
+    {
+        if (approvable == id) return true;
+        if (approvalTimer != id) { approvalTimer = id; _ = ArmAsync(); }
+        return false;
+        async Task ArmAsync() { await Task.Delay(800); if (!disposed) await InvokeAsync(() => { if (approvalTimer == id) approvable = id; StateHasChanged(); }); }
+    }
+    private string? approvalTimer;
+    private void AnswerAssistant(string id, bool allow) { if (!allow || approvable == id) Engine.AnswerAssistant(id, allow); }
+    // Invisible characters can make a file name read as something it is not.
+    private static string Plain(string value) => new(value.Where(c => !char.IsControl(c) && char.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.Format).ToArray());
     private void OnQuickPingRequested() { if (!disposed) _ = InvokeAsync(() => { OpenQuick(); StateHasChanged(); }); }
     private void OnShareReceived() { if (!disposed) _ = InvokeAsync(async () => { await ShowShared(); StateHasChanged(); }); }
     private void OnChatRequested() { if (!disposed) _ = InvokeAsync(async () => { await ShowRequestedChat(); StateHasChanged(); }); }
@@ -300,7 +316,7 @@ public partial class PingShell
     public static string FormatBytes(long bytes) { string[] units = ["B", "KB", "MB", "GB", "TB"]; double value = bytes; var i = 0; while(value >= 1024 && i < units.Length - 1) { value /= 1024; i++; } return $"{value:0.#} {units[i]}"; }
     public ValueTask DisposeAsync()
     {
-        disposed = true; invitationTimer?.Dispose(); DeviceActions.QuickPingRequested -= OnQuickPingRequested; DeviceActions.ShareReceived -= OnShareReceived; DeviceActions.ChatRequested -= OnChatRequested; Engine.Changed -= OnEngineChanged; Engine.MessageReceived -= OnMessageReceived;
+        disposed = true; invitationTimer?.Dispose(); DeviceActions.QuickPingRequested -= OnQuickPingRequested; DeviceActions.ShareReceived -= OnShareReceived; DeviceActions.ChatRequested -= OnChatRequested; Engine.AssistantAsked -= OnAssistantAsked; Engine.Changed -= OnEngineChanged; Engine.MessageReceived -= OnMessageReceived;
         // Android and Mac wait for this on the thread the page needs to answer, so waiting for the page here would freeze Ping.
         _ = LeavePage();
         return ValueTask.CompletedTask;

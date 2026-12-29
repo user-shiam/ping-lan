@@ -6,7 +6,7 @@
     <OutputType>Exe</OutputType><RootNamespace>Ping.App</RootNamespace><UseMaui>true</UseMaui><SingleProject>true</SingleProject>
     <EnableDefaultCssItems>false</EnableDefaultCssItems>
     <ApplicationTitle>Ping</ApplicationTitle><ApplicationId>app.pinglan.ping</ApplicationId>
-    <ApplicationDisplayVersion>1.0.3</ApplicationDisplayVersion><ApplicationVersion>13</ApplicationVersion>
+    <ApplicationDisplayVersion>1.0.4</ApplicationDisplayVersion><ApplicationVersion>14</ApplicationVersion>
     <MauiVersion>11.0.10</MauiVersion>
     <WindowsPackageType>None</WindowsPackageType>
     <SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'maccatalyst'">17.0</SupportedOSPlatformVersion>

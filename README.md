@@ -47,6 +47,25 @@ Offline messages stay in the local queue. File transfers can pause and resume; r
 
 On Android, select files or text in any app, then tap **Share → Ping** and choose the device.
 
+## Send from Claude or Codex
+
+On Windows, Ping includes a small MCP helper, so an AI assistant on the same computer can send for you: "send report.pdf to my phone". It can list paired devices, send text and send a file. It cannot read chats, pair devices or change settings. Ping shows you each message or file and sends it only after you click **Send**. Without an answer within 45 seconds, nothing is sent.
+
+1. In Ping, open **Settings**, turn on **Allow AI assistants to send** and save. It is off by default.
+2. Add the helper to the assistant you use. These commands are for PowerShell and an installed Ping:
+
+```powershell
+claude mcp add --scope user ping -- "$env:LOCALAPPDATA\Programs\Ping\Ping.App.exe" --mcp
+```
+
+```powershell
+codex mcp add ping -- "$env:LOCALAPPDATA\Programs\Ping\Ping.App.exe" --mcp
+```
+
+3. Start a new session in the assistant. Ping must be running; the tray is enough.
+
+Updating Ping closes the helper, so start a new assistant session afterwards. The browser host has the same helper: run it with `--mcp`.
+
 ## Without a shared network
 
 Ping looks for the fastest way that works, in this order:
@@ -90,6 +109,6 @@ For Android, install `maui-android`, a compatible Android SDK and Java SDK, then
 
 Normal sharing does not use a server, account, analytics, CDN or internet connection. First-time build and dependency restore do need internet access. Nearby discovery announces the device's display name, certificate fingerprint and listening port on the LAN. It does not grant trust.
 
-History, settings, trust records and queued message metadata are stored in an AES-GCM encrypted local snapshot. Native keys use MAUI SecureStorage; Windows browser-host secrets use current-user DPAPI. **Downloaded attachments and outgoing file copies are ordinary files on disk.** Clearing chat history does not securely erase those files. Use OS disk encryption for protection at rest. The optional Unix browser host uses restrictive filesystem permissions for its secret files and is not equivalent to the native OS key store.
+History, settings, trust records and queued message metadata are stored in an AES-GCM encrypted local snapshot. Native keys use MAUI SecureStorage; Windows browser-host secrets use current-user DPAPI. **Downloaded attachments and outgoing file copies are ordinary files on disk.** Deleting a message or clearing history also deletes Ping's copy of a file you sent, but not files you received. This is ordinary deletion, not secure erasure. Use OS disk encryption for protection at rest. The optional Unix browser host uses restrictive filesystem permissions for its secret files and is not equivalent to the native OS key store.
 
 See [security design](docs/SECURITY.md), [protocol](docs/PROTOCOL.md), and [release status](docs/RELEASE-STATUS.md). MIT licensed.

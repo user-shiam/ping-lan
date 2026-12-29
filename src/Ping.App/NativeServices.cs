@@ -29,6 +29,9 @@ public sealed class NativeActions(NativeLifetime lifetime) : IDeviceActions
     public bool NeedsBluetooth => BluetoothLink.NeedsAttention;
     public Task TurnOnBluetoothAsync() => BluetoothLink.TurnOnAsync();
 #endif
+#if WINDOWS
+    public Task ShowWindowAsync() => MainThread.InvokeOnMainThreadAsync(lifetime.Show);
+#endif
     public Task HideWindowAsync() { lifetime.Hide(); return Task.CompletedTask; }
     public Task QuitAsync() { lifetime.Quit(); return Task.CompletedTask; }
     public async Task<string?> ScanQrAsync()

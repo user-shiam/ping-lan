@@ -8,7 +8,7 @@ export function initialize(reference) {
         // Typing anywhere in a chat goes to the message box.
         if (e.key.length === 1 && e.key !== ' ' && !e.ctrlKey && !e.metaKey && !e.altKey && !document.querySelector('.modal-overlay') && !e.target.closest?.('input,textarea,select')) document.querySelector('#message-input')?.focus();
         // Dialogs sit above the details panel, so they close first.
-        if (e.key === 'Escape') (document.querySelector('.modal-close') || document.querySelector('.inspector-close'))?.click();
+        if (e.key === 'Escape') (document.querySelector('.approval .modal-close') || document.querySelector('.modal-close') || document.querySelector('.inspector-close'))?.click();
         if (e.key === 'Tab' && document.querySelector('.modal-overlay')) {
             const modal = document.querySelector('.modal-overlay:last-of-type .modal');
             const items = [...(modal?.querySelectorAll('button:not(:disabled),input,textarea,select,[tabindex="0"]') || [])];
@@ -83,7 +83,7 @@ export function bindComposer() {
     const composer = document.querySelector('#message-input');
     if(composer && !composer.value) composer.style.height='auto';
     document.querySelectorAll('[data-enter-send]').forEach(box => { if (box.dataset.bound) return; box.dataset.bound = 'true'; box.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && box.dataset.enterSend === 'true') e.preventDefault(); }); });
-    const overlay = document.querySelector('.modal-overlay'); if(overlay && !overlay.dataset.focused) { overlay.dataset.focused='true'; (readyToSend(overlay) || overlay.querySelector('[data-autofocus]') || overlay.querySelector('input,textarea') || overlay.querySelector('button'))?.focus(); }
+    const overlay = document.querySelector('.approval') || document.querySelector('.modal-overlay'); if(overlay && !overlay.dataset.focused) { overlay.dataset.focused='true'; (readyToSend(overlay) || overlay.querySelector('[data-autofocus]') || overlay.querySelector('input,textarea') || overlay.querySelector('button'))?.focus(); }
 }
 // On a phone the keyboard would cover the devices, and shared files only need a tap on one of them.
 function readyToSend(overlay) { return matchMedia('(pointer: coarse)').matches && (overlay.querySelector('.forward-file') || overlay.querySelector('#quick-input')?.value) ? overlay.querySelector('.send-list button') : null; }

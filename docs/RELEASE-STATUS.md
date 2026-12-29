@@ -47,6 +47,14 @@ Browser inspection exercised setup, navigation, settings and pairing controls. A
 
 Use the latest `TestResults/results.json` and generated build output as the authoritative local results. Android APK packaging and Windows portable output are provided when their builds complete. No Mac binary can be built or validated from this Windows machine.
 
+## 1.0.4 changes
+
+- A device that is closed or not answering no longer delays messages to other devices. Each device has its own queue, and large files do not hold up text.
+- Text arrives in the order it was sent, and messages show when they were sent instead of when they arrived. The sent time needs this version on both devices.
+- Windows: an MCP helper lets Claude, Codex and similar assistants list devices and send text or files. Off by default, and Ping asks the user to approve every message and file. Checked with the release build and a scripted client, not yet from inside Claude or Codex. Not available on Mac or Android.
+- Ping's copies of sent files are deleted with their messages. Copies left by earlier versions are deleted at the next start.
+- 43/43 integration tests, 15 of them new. The 1.0.4 setup file passed install, update and uninstall checks beside the real copy, and the installed app sent nothing while its question went unanswered. Send and Don't send were clicked in the browser host, not yet in the Windows app. The setup file is not signed. No 1.0.4 APK was built.
+
 ## 1.0.3 changes
 
 - README now explicitly states that anyone can use the public repository. `127.0.0.1` limits only the optional browser control panel, not LAN sharing or who can install Ping.

@@ -8,4 +8,6 @@ namespace Ping.Core;
 [JsonSerializable(typeof(Packet))]
 [JsonSerializable(typeof(NearbyDevice))]
 [JsonSerializable(typeof(PairingInvitation))]
+[JsonSerializable(typeof(AssistantRequest))]
+[JsonSerializable(typeof(AssistantReply))]
 internal sealed partial class PingJson : JsonSerializerContext;
