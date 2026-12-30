@@ -460,6 +460,33 @@ await Test("Beacons reach every private network and its gateway", () =>
     });
     await here.DisposeAsync();
 }
+await Test("Received files get their own names in the Downloads folder and never replace one", async () =>
+{
+    var folder=Path.Combine(root,"real downloads"); Directory.CreateDirectory(folder); await File.WriteAllTextAsync(Path.Combine(folder,"report.txt"),"mine");
+    await using var from=new PingEngine(new EngineOptions(Path.Combine(root,"dl-from"),0,false,"127.0.0.1"),new MemorySecrets());
+    var data=Path.Combine(root,"dl-to"); var secrets=new MemorySecrets(); var options=new EngineOptions(data,0,false,"127.0.0.1");
+    // First as an earlier version would have left it: in Ping's own folder, with the message ID in the name.
+    var to=new PingEngine(options,secrets); await from.StartAsync(); await to.StartAsync(); await from.PairAsync(to.CreateInvitation("127.0.0.1"));
+    async Task Send(string name,string text) { using var input=new MemoryStream(Encoding.UTF8.GetBytes(text)); await from.QueueFileAsync([to.DeviceId],name,input); await Wait(()=>to.Snapshot.Messages.Any(m=>m.FileName==name&&m.State==DeliveryState.Delivered&&File.ReadAllText(m.LocalPath!)==text)); }
+    await Send("old.txt","from before"); var id=to.DeviceId; var before=to.Snapshot.Messages.Single(); await to.DisposeAsync();
+    var oldPath=Path.Combine(data,"Downloads",from.DeviceId,before.Id+"-old.txt"); Directory.CreateDirectory(Path.GetDirectoryName(oldPath)!); File.Move(before.LocalPath!,oldPath);
+    var orphan=Path.Combine(data,"Downloads",from.DeviceId,Guid.NewGuid().ToString("N")+"-deleted message.txt"); await File.WriteAllTextAsync(orphan,"orphan"); await File.WriteAllTextAsync(orphan+".ping-part","half");
+    var store=new EncryptedStateStore(data,secrets); var saved=await store.LoadAsync(); saved.Messages.Single().LocalPath=oldPath; await store.SaveAsync(saved);
+    to=new PingEngine(options with { DownloadDirectory=folder },secrets); await to.StartAsync(); Assert(to.DeviceId==id,"Identity changed");
+    await Wait(()=>to.Snapshot.Messages.Single().LocalPath==Path.Combine(folder,"old.txt") && File.Exists(Path.Combine(folder,"deleted message.txt")));
+    Assert(await File.ReadAllTextAsync(Path.Combine(folder,"old.txt"))=="from before" && !File.Exists(oldPath) && File.Exists(orphan+".ping-part"),"Old files moved wrongly");
+    await from.PairAsync(to.CreateInvitation("127.0.0.1"));
+    await Send("report.txt","theirs"); await Send("photo.jpg","new");
+    Assert(await File.ReadAllTextAsync(Path.Combine(folder,"report.txt"))=="mine","An existing file was replaced");
+    Assert(to.Snapshot.Messages.Single(m=>m.FileName=="report.txt").LocalPath==Path.Combine(folder,"report (1).txt"),"Second name wrong");
+    Assert(Directory.GetFiles(folder).Select(Path.GetFileName).Order().SequenceEqual(new[]{"deleted message.txt","old.txt","photo.jpg","report (1).txt","report.txt"}.Order()),"Unexpected files: "+string.Join(", ",Directory.GetFiles(folder)));
+    // A folder that cannot be used must not lose the file.
+    var blocked=Path.Combine(root,"blocked"); Directory.CreateDirectory(blocked); await to.UpdateSettingsAsync(to.Snapshot.Settings with { DownloadDirectory=blocked }); Directory.Delete(blocked); await File.WriteAllTextAsync(blocked,"a file, not a folder");
+    await Send("safe.txt","kept"); Assert(to.Snapshot.Messages.Single(m=>m.FileName=="safe.txt").LocalPath==Path.Combine(data,"Downloads","safe.txt"),"Fallback folder not used");
+    // The user's own choice survives a restart.
+    var chosen=Path.Combine(root,"chosen"); await to.UpdateSettingsAsync(to.Snapshot.Settings with { DownloadDirectory=chosen }); await to.DisposeAsync();
+    to=new PingEngine(options with { DownloadDirectory=folder },secrets); await to.StartAsync(); Assert(to.Snapshot.Settings.DownloadDirectory==chosen,"Chosen folder replaced"); await to.DisposeAsync();
+});
 await b.DisposeAsync();
 Directory.CreateDirectory("TestResults");
 await File.WriteAllTextAsync("TestResults/results.json",JsonSerializer.Serialize(results.Select(r=>new {name=r.Name,passed=r.Passed,error=r.Error}),new JsonSerializerOptions { WriteIndented=true }));

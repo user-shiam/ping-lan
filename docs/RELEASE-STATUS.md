@@ -47,6 +47,15 @@ Browser inspection exercised setup, navigation, settings and pairing controls. A
 
 Use the latest `TestResults/results.json` and generated build output as the authoritative local results. Android APK packaging and Windows portable output are provided when their builds complete. No Mac binary can be built or validated from this Windows machine.
 
+## 1.0.5 changes
+
+- Received files are saved in the normal Downloads folder on Windows, Android and Mac, under their own names. A second file with the same name becomes `name (1)`; nothing already there is replaced. Before, they went into Ping's own folder, which other apps cannot see on Android.
+- Files received by earlier versions are moved there the first time Ping starts. A folder chosen in Settings is kept.
+- The chat says where a received file was saved, and on Android the folder button opens Downloads.
+- Android 10 and earlier ask for storage permission. If it is refused, or the folder cannot be written to, files stay in Ping's own folder.
+- Checked with 44/44 integration tests and on an Android 16 emulator: receiving an APK, a photo and two files with the same name, opening a photo, the folder button, and moving older files. Not checked on Android 10 or earlier, or on a real phone. The Mac code has not been compiled or run.
+- Known: in the emulator, Ping's header sat partly under the status bar. It is not new in this version.
+
 ## 1.0.4 changes
 
 - A device that is closed or not answering no longer delays messages to other devices. Each device has its own queue, and large files do not hold up text.

@@ -33,6 +33,8 @@ public sealed class NativeLifetime
         // Also runs when Android restarts Ping without a window.
         engine.MessageReceived += OnMessage;
         engine.Changed += OnChanged;
+        // Lets the gallery and other apps list the file at once.
+        engine.FileSaved += path => Android.Media.MediaScannerConnection.ScanFile(Context, [path], null, null);
     }
 
     public event Action? QuickPingRequested { add { } remove { } }

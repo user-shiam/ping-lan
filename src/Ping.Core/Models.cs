@@ -66,7 +66,8 @@ public sealed record TransferProgress(long Bytes, long Total, double BytesPerSec
 public sealed record AssistantAsk(string Id, string PeerId, MessageKind Kind, string Content, long Size);
 public sealed record PairingInvitation(int Version, string Host, int Port, string Fingerprint, string Token, string Name, DateTimeOffset Expires);
 /// <param name="AppDirectory">The folder that holds everything the app stores, including its keys, when that is wider than the data folder.</param>
-public sealed record EngineOptions(string DataDirectory, int Port = 47821, bool Discovery = true, string? ListenAddress = null, bool Assistants = false, string? AppDirectory = null);
+/// <param name="DownloadDirectory">The user's own Downloads folder. Without it, received files stay in the data folder.</param>
+public sealed record EngineOptions(string DataDirectory, int Port = 47821, bool Discovery = true, string? ListenAddress = null, bool Assistants = false, string? AppDirectory = null, string? DownloadDirectory = null);
 
 internal sealed record Packet
 {

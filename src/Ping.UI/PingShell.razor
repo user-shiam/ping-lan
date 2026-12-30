@@ -96,7 +96,7 @@
                         else if (message.Kind == MessageKind.File)
                         {
                             @if (PreviewSource(message) is { } preview) { <button class="image-preview" title="Open image" @onclick="() => OpenFile(message)"><img src="@preview" alt="@message.FileName" loading="lazy"/></button> }
-                            <div class="file-details"><span class="file-icon">@FileExtension(message.FileName)</span><div><strong>@message.FileName</strong><small>@FormatBytes(message.Size)</small></div>@if(message.State == DeliveryState.Delivered) { <button class="icon-button" title="Open or download" @onclick="() => OpenFile(message)"><Icon Name="download" Size="19"/></button>@if (DeviceActions.CanOpenFolders) { <button class="icon-button" title="Show in folder" @onclick="() => OpenFolder(message)"><Icon Name="folder" Size="18"/></button> } }</div>
+                            <div class="file-details"><span class="file-icon">@FileExtension(message.FileName)</span><div><strong>@message.FileName</strong><small>@FormatBytes(message.Size)@SavedIn(message)</small></div>@if(message.State == DeliveryState.Delivered) { <button class="icon-button" title="Open or download" @onclick="() => OpenFile(message)"><Icon Name="download" Size="19"/></button>@if (DeviceActions.CanOpenFolders) { <button class="icon-button" title="Show in folder" @onclick="() => OpenFolder(message)"><Icon Name="folder" Size="18"/></button> } }</div>
                             @if (Engine.Progress.TryGetValue(message.Id, out var transfer)) { <div class="transfer-track" role="progressbar" aria-valuenow="@Percent(transfer)" aria-valuemin="0" aria-valuemax="100"><div style="width:@Percent(transfer)%"></div></div><div class="transfer-info"><span>@Percent(transfer)%, @FormatBytes((long)transfer.BytesPerSecond)/s</span><span>@Remaining(transfer)</span></div> }
                             @if (message.State != DeliveryState.Delivered) { <div class="transfer-actions"><span>@StateLabel(message)</span>@if(message.Outgoing) { @if (message.State is DeliveryState.Sending or DeliveryState.Pending) { if (Engine.Progress.ContainsKey(message.Id)) { <button title="Pause transfer" @onclick="() => TransferAction(message, DeliveryState.Paused)"><Icon Name="pause" Size="15"/>Pause</button> } } else { <button @onclick="() => TransferAction(message, DeliveryState.Pending)"><Icon Name="play" Size="15"/>@(message.State == DeliveryState.Paused ? "Resume" : "Send again")</button> } @if (message.State != DeliveryState.Cancelled) { <button title="Cancel transfer" @onclick="() => TransferAction(message, DeliveryState.Cancelled)"><Icon Name="close" Size="15"/>Cancel</button> } }</div> }
                         }
@@ -180,7 +180,7 @@
             @if(confirmClear) { <div class="confirmation"><p>Remove delivered and cancelled messages from this device? Downloaded files stay where they are.</p><button class="secondary danger" @onclick="ClearHistory">Clear history</button><button class="secondary" @onclick="() => confirmClear = false">Cancel</button></div> }
             @if(diagnostics is not null) { <pre class="diagnostics">@diagnostics</pre> }
             <button class="primary full" @onclick="SaveSettings">Save changes</button>
-            <p class="about-line">Ping 1.0.4</p></section></div>
+            <p class="about-line">Ping 1.0.5</p></section></div>
     }
     @if (quick)
     {

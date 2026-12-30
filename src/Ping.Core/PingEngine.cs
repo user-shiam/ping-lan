@@ -34,7 +34,7 @@ public sealed class PingEngine : IAsyncDisposable
     private AppState state = new();
     private X509Certificate2? certificate;
     private TcpListener? listener;
-    private Task? acceptLoop, queueLoop, discoveryLoop, assistantLoop;
+    private Task? movingDownloads, acceptLoop, queueLoop, discoveryLoop, assistantLoop;
     private PairingInvitation? invitation;
     private bool started;
     private int disposed;
@@ -57,6 +57,8 @@ public sealed class PingEngine : IAsyncDisposable
     public bool SupportsAssistants => options.Assistants;
     public event Action? Changed;
     public event Action<ChatMessage>? MessageReceived;
+    /// <summary>Raised with the full path when a received file reaches its final place, or an older one is moved there.</summary>
+    public event Action<string>? FileSaved;
     internal event Action<Exception>? DiagnosticError;
     public string DeviceId => certificate is null ? "" : Identity.Fingerprint(certificate);
     public string Platform => OperatingSystem.IsAndroid() ? "Android" : OperatingSystem.IsMacCatalyst() || OperatingSystem.IsMacOS() ? "macOS" : OperatingSystem.IsWindows() ? "Windows" : "Linux";
@@ -90,8 +92,9 @@ public sealed class PingEngine : IAsyncDisposable
         {
             if (started) return;
             state = await store.LoadAsync();
-            if (string.IsNullOrEmpty(state.Settings.DownloadDirectory)) state.Settings.DownloadDirectory = Path.Combine(options.DataDirectory, "Downloads");
-            Directory.CreateDirectory(state.Settings.DownloadDirectory);
+            // Earlier versions saved into Ping's own folder, which other apps cannot see on Android. A folder the user chose is kept.
+            if (string.IsNullOrEmpty(state.Settings.DownloadDirectory) || Path.GetFullPath(state.Settings.DownloadDirectory) == Path.GetFullPath(PrivateDownloads)) state.Settings.DownloadDirectory = options.DownloadDirectory ?? PrivateDownloads;
+            Directory.CreateDirectory(PrivateDownloads);
             Directory.CreateDirectory(Path.Combine(options.DataDirectory, "Outbox"));
             certificate = await Identity.LoadAsync(secrets);
             foreach (var m in state.Messages.Where(m => m.Outgoing && m.State == DeliveryState.Sending)) m.State = DeliveryState.Pending;
@@ -102,6 +105,7 @@ public sealed class PingEngine : IAsyncDisposable
             started = true;
             acceptLoop = AcceptAsync(lifetime.Token);
             queueLoop = ProcessQueueAsync(lifetime.Token);
+            movingDownloads = Task.Run(MoveOldDownloadsAsync);
             if (fallback is not null) _ = fallback.StartAsync(stream => Track(HandleClientAsync(stream, null, lifetime.Token)), lifetime.Token);
             if (options.Discovery) discoveryLoop = DiscoverAsync(lifetime.Token);
             if (options.Assistants) assistantLoop = new AssistantLink(this, options.DataDirectory, options.AppDirectory).ServeAsync(lifetime.Token);
@@ -256,6 +260,34 @@ public sealed class PingEngine : IAsyncDisposable
         return RemoveMessagesAsync(m => m.Id == id);
     }
     public Task ClearHistoryAsync() => RemoveMessagesAsync(m => m.State is DeliveryState.Delivered or DeliveryState.Cancelled);
+
+    private string PrivateDownloads => Path.Combine(options.DataDirectory, "Downloads");
+    /// <summary>Brings files that earlier versions kept in Ping's own folder to the user's Downloads. Whatever cannot be moved stays and is tried again at the next start.</summary>
+    private async Task MoveOldDownloadsAsync()
+    {
+        try
+        {
+            var folder = Snapshot.Settings.DownloadDirectory;
+            if (Path.GetFullPath(folder) == Path.GetFullPath(PrivateDownloads)) return;
+            foreach (var old in Directory.GetFiles(PrivateDownloads, "*", SearchOption.AllDirectories))
+            {
+                if (lifetime.IsCancellationRequested) return;
+                if (old.EndsWith(".ping-part", StringComparison.Ordinal)) continue;
+                bool Uses(ChatMessage m) => !m.Outgoing && m.LocalPath is not null && Path.GetFullPath(m.LocalPath) == Path.GetFullPath(old);
+                // A file that has only just arrived is still being recorded.
+                if (Snapshot.Messages.Any(m => Uses(m) && m.State != DeliveryState.Delivered)) continue;
+                try
+                {
+                    Directory.CreateDirectory(folder);
+                    var moved = DownloadFolder.Place(old, folder, DownloadFolder.OriginalName(old));
+                    await MutateAsync(s => { foreach (var m in s.Messages.Where(Uses)) m.LocalPath = moved; });
+                    FileSaved?.Invoke(moved);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+        }
+        catch (Exception ex) { DiagnosticError?.Invoke(ex); }
+    }
 
     private string Outbox => Path.Combine(options.DataDirectory, "Outbox");
     private async Task RemoveMessagesAsync(Func<ChatMessage, bool> remove)
@@ -417,6 +449,18 @@ public sealed class PingEngine : IAsyncDisposable
         return age > TimeSpan.Zero && age < TimeSpan.FromDays(365) ? now - age : now;
     }
 
+    /// <summary>Where a file is collected until it is complete: beside its final place, or in Ping's own folder if the chosen one cannot be written to.</summary>
+    private string NewDownload(string id)
+    {
+        foreach (var folder in new[] { Snapshot.Settings.DownloadDirectory, PrivateDownloads })
+        {
+            var path = Path.Combine(folder, "Ping-" + id);
+            try { Directory.CreateDirectory(folder); new FileStream(path + ".ping-part", FileMode.OpenOrCreate, FileAccess.Write).Dispose(); return path; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && folder != PrivateDownloads) { }
+        }
+        throw new IOException("There is no folder to save the file in.");
+    }
+
     private async Task ReceiveFileAsync(SslStream tls, ChatMessage offered, DateTimeOffset sentAt, string peerId, CancellationTokenSource timeout)
     {
         ValidateMessageId(offered.Id); ValidateFileName(offered.FileName ?? "");
@@ -431,9 +475,8 @@ public sealed class PingEngine : IAsyncDisposable
                 await Wire.WriteAsync(tls, new Packet { Type = "Complete", Offset = offered.Size }, timeout.Token); return;
             }
             if (existing is not null && (existing.Size != offered.Size || existing.Sha256 != offered.Sha256 || existing.FileName != offered.FileName)) throw new InvalidDataException("Transfer metadata changed.");
-            var destination = Path.Combine(Snapshot.Settings.DownloadDirectory, peerId);
-            Directory.CreateDirectory(destination);
-            var filePath = existing?.LocalPath ?? Path.Combine(destination, offered.Id + "-" + offered.FileName);
+            var filePath = existing?.LocalPath ?? NewDownload(offered.Id);
+            Directory.CreateDirectory(Path.GetDirectoryName(filePath)!);
             var partial = filePath + ".ping-part";
             var message = existing ?? new ChatMessage { Id = offered.Id, PeerId = peerId, Kind = MessageKind.File, FileName = offered.FileName, LocalPath = filePath, Text = offered.FileName!, Size = offered.Size, Sha256 = offered.Sha256, Created = sentAt, State = DeliveryState.Sending, Unread = true };
             await MutateAsync(s => { if (!s.Peers.Any(p => p.Id == peerId)) throw new AuthenticationException(); if (existing is null) s.Messages.Add(message); else s.Messages.Single(m => m.Id == message.Id && m.PeerId == peerId).State = DeliveryState.Sending; });
@@ -462,10 +505,12 @@ public sealed class PingEngine : IAsyncDisposable
                 if (!string.Equals(hash, offered.Sha256, StringComparison.OrdinalIgnoreCase)) { check.Close(); File.Delete(partial); throw new InvalidDataException("File integrity verification failed."); }
             }
             if (FindPeer(peerId) is null) throw new AuthenticationException("Device revoked.");
-            File.Move(partial, filePath, true);
-            await MutateAsync(s => { s.Messages.Single(m => m.Id == message.Id && m.PeerId == peerId && !m.Outgoing).State = DeliveryState.Delivered; s.ReceivedIds.Add(peerId + ":" + message.Id); });
+            try { filePath = DownloadFolder.Place(partial, Snapshot.Settings.DownloadDirectory, offered.FileName!); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { filePath = DownloadFolder.Place(partial, Path.GetDirectoryName(filePath)!, offered.FileName!); }
+            await MutateAsync(s => { var m = s.Messages.Single(m => m.Id == message.Id && m.PeerId == peerId && !m.Outgoing); m.State = DeliveryState.Delivered; m.LocalPath = filePath; s.ReceivedIds.Add(peerId + ":" + message.Id); });
             await Wire.WriteAsync(tls, new Packet { Type = "Ack" }, timeout.Token);
-            MessageReceived?.Invoke(message with { State = DeliveryState.Delivered });
+            FileSaved?.Invoke(filePath);
+            MessageReceived?.Invoke(message with { State = DeliveryState.Delivered, LocalPath = filePath });
         }
         finally
         {
@@ -866,7 +911,7 @@ public sealed class PingEngine : IAsyncDisposable
         if (Interlocked.Exchange(ref disposed, 1) != 0) return;
         lifetime.Cancel(); listener?.Stop();
         foreach (var cancel in sends.Values) cancel.Cancel();
-        foreach (var task in new[] { acceptLoop, queueLoop, discoveryLoop, assistantLoop }.OfType<Task>())
+        foreach (var task in new[] { movingDownloads, acceptLoop, queueLoop, discoveryLoop, assistantLoop }.OfType<Task>())
             try { await task; } catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or SocketException) { }
         await Task.WhenAll(handlers.Values);
         var wait = Stopwatch.StartNew();

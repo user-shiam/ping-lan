@@ -282,6 +282,13 @@ public partial class PingShell
     private async Task Copy(string text) => await Run(async () => { if(DeviceActions.IsNative) await DeviceActions.CopyAsync(text); else if(module is not null) { try { await module.InvokeVoidAsync("copy", text); } catch(JSException) { throw new InvalidOperationException("The browser blocked copying. Select the text and copy it yourself."); } } }, "Copied.");
     private async Task OpenFile(ChatMessage message) => await Run(async () => { if(message.LocalPath is null || !File.Exists(message.LocalPath)) throw new FileNotFoundException("This file is no longer available on this device."); if(DeviceActions.IsNative) await DeviceActions.OpenFileAsync(message.LocalPath, message.FileName ?? "File"); else if(module is not null) { try { await module.InvokeVoidAsync("download", message.Id); } catch(JSException) { throw new InvalidOperationException("Couldn’t start the download. Please try again."); } } });
     private async Task OpenFolder(ChatMessage message) => await Run(async () => { if(message.LocalPath is null) return; if(DeviceActions.IsNative) await DeviceActions.OpenFolderAsync(Path.GetDirectoryName(message.LocalPath)!); else toast = "This file is in your browser’s downloads after downloading."; });
+    /// <summary>Says where a received file is, by the name it has there, because a second file with the same name gets a number.</summary>
+    private string SavedIn(ChatMessage message)
+    {
+        if (!DeviceActions.IsNative || message.Outgoing || message.State != DeliveryState.Delivered || message.LocalPath is null || Path.GetDirectoryName(message.LocalPath) != Path.TrimEndingDirectorySeparator(state.Settings.DownloadDirectory)) return "";
+        var name = Path.GetFileName(message.LocalPath);
+        return $" · Saved in {Path.GetFileName(Path.GetDirectoryName(message.LocalPath))}{(name == message.FileName ? "" : " as " + name)}";
+    }
     private void Forward(ChatMessage message) { forwarding = message; quickText = message.Text; ShowQuick(); }
     private string? PreviewSource(ChatMessage message)
     {

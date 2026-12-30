@@ -56,7 +56,7 @@ public static class AssistantHelper
                     {
                         ["protocolVersion"] = Versions.Contains(asked) ? asked : Versions[0],
                         ["capabilities"] = new JsonObject { ["tools"] = new JsonObject() },
-                        ["serverInfo"] = new JsonObject { ["name"] = "ping", ["title"] = "Ping", ["version"] = "1.0.4" },
+                        ["serverInfo"] = new JsonObject { ["name"] = "ping", ["title"] = "Ping", ["version"] = "1.0.5" },
                         ["instructions"] = "Sends text and files from this computer to the user's own paired devices over their local network. Send only what the user asked to send, to the device they named. If they did not name one and several are paired, ask. Ping asks the user to confirm each item in its own window, so tell them to look there."
                     });
                 case "ping": return Result(id, []);

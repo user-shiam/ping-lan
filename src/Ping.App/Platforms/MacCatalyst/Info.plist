@@ -4,6 +4,8 @@
 <dict>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Ping connects to your paired devices to share messages and files on your local network.</string>
+    <key>NSDownloadsFolderUsageDescription</key>
+    <string>Ping saves the files you receive in your Downloads folder.</string>
     <key>NSCameraUsageDescription</key>
     <string>Scan a pairing QR code displayed by another device you own.</string>
     <!-- The Mac App Store requires you specify if the app uses encryption. -->

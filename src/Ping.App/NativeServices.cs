@@ -50,7 +50,7 @@ public sealed class NativeActions(NativeLifetime lifetime) : IDeviceActions
         return await Task.FromResult<string?>(null);
 #endif
     }
-    public bool CanOpenFolders => OperatingSystem.IsWindows();
+    public bool CanOpenFolders => OperatingSystem.IsWindows() || OperatingSystem.IsAndroid();
     public Task CopyAsync(string text) => Clipboard.Default.SetTextAsync(text);
     public async Task OpenFileAsync(string path, string name) => await Launcher.Default.OpenAsync(new OpenFileRequest(name, new ReadOnlyFile(path)));
     public async Task OpenFolderAsync(string path)
@@ -58,6 +58,12 @@ public sealed class NativeActions(NativeLifetime lifetime) : IDeviceActions
 #if WINDOWS
         var folder = await Windows.Storage.StorageFolder.GetFolderFromPathAsync(path);
         await Windows.System.Launcher.LaunchFolderAsync(folder);
+#elif ANDROID
+        // Android has no way to open any folder, but every phone can show its Downloads.
+        var view = new Android.Content.Intent(Android.App.DownloadManager.ActionViewDownloads).AddFlags(Android.Content.ActivityFlags.NewTask);
+        try { Android.App.Application.Context.StartActivity(view); }
+        catch (Android.Content.ActivityNotFoundException) { throw new InvalidOperationException("Open your phone's Files app and look in Download."); }
+        await Task.CompletedTask;
 #else
         await Share.Default.RequestAsync(new ShareFileRequest { Title = "Shared with Ping", File = new ShareFile(path) });
 #endif

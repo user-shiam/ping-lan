@@ -17,13 +17,15 @@ public class MainActivity : MauiAppCompatActivity
     /// <summary>False once nobody can see Ping, even though it may still be receiving.</summary>
     public static bool IsVisible { get; private set; }
     private static NativeLifetime? Lifetime => IPlatformApplication.Current?.Services.GetService<NativeLifetime>();
-    private const string LocalNetwork = "android.permission.ACCESS_LOCAL_NETWORK";
+    private const string LocalNetwork = "android.permission.ACCESS_LOCAL_NETWORK", Storage = "android.permission.WRITE_EXTERNAL_STORAGE";
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
         base.OnCreate(savedInstanceState);
         // Android 17 blocks every connection to nearby devices, in both directions, until this is allowed.
         if (OperatingSystem.IsAndroidVersionAtLeast(37) && CheckSelfPermission(LocalNetwork) != Permission.Granted) RequestPermissions([LocalNetwork], 1);
+        // Until Android 10, saving into Downloads needs the user's permission. Without it files stay inside Ping.
+        if (!OperatingSystem.IsAndroidVersionAtLeast(30) && CheckSelfPermission(Storage) != Permission.Granted) RequestPermissions([Storage], 3);
         // Reopening Ping from the recent apps list delivers the old share again.
         if (savedInstanceState is null && (Intent?.Flags & ActivityFlags.LaunchedFromHistory) == 0) Receive(Intent);
     }

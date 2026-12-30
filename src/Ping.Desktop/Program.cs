@@ -10,7 +10,7 @@ var uiPort = int.TryParse(Environment.GetEnvironmentVariable("PING_UI_PORT"), ou
 // The management UI must never be exposed to the LAN. Only the authenticated TLS listener is public.
 builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, uiPort));
 var port = int.TryParse(Environment.GetEnvironmentVariable("PING_PORT"), out var peerPort) ? peerPort : 47821;
-builder.Services.AddSingleton(new PingEngine(new EngineOptions(data, port, Assistants: true)));
+builder.Services.AddSingleton(new PingEngine(new EngineOptions(data, port, Assistants: true, DownloadDirectory: Environment.GetEnvironmentVariable("PING_DATA") is null ? DownloadFolder.ForThisUser() : null)));
 var webProtection = builder.Services.AddDataProtection().PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(data, "WebKeys")));
 if (OperatingSystem.IsWindows()) webProtection.ProtectKeysWithDpapi();
 builder.Services.AddSingleton<IDeviceActions, BrowserDeviceActions>();

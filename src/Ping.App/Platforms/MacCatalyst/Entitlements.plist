@@ -16,6 +16,9 @@
         <!-- Choosing, dropping and saving files the user picks. -->
         <key>com.apple.security.files.user-selected.read-write</key>
         <true/>
+        <!-- Received files are saved in the user's Downloads folder. -->
+        <key>com.apple.security.files.downloads.read-write</key>
+        <true/>
         <!-- SecureStorage keeps the device identity and history key in the keychain. -->
         <key>keychain-access-groups</key>
         <array>
