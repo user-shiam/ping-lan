@@ -47,6 +47,8 @@ public sealed record PingSettings
     public bool Onboarded { get; set; }
     public bool RunInBackground { get; set; } = true;
     public bool DesktopNotifications { get; set; } = true;
+    /// <summary>Starts Ping in the background when the computer or phone starts.</summary>
+    public bool StartAutomatically { get; set; } = true;
     public bool Sounds { get; set; } = true;
     /// <summary>Lets assistants such as Claude and Codex on this computer list devices and send. Off until the user allows it.</summary>
     public bool AssistantAccess { get; set; }

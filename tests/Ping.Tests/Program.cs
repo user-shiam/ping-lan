@@ -487,6 +487,28 @@ await Test("Received files get their own names in the Downloads folder and never
     var chosen=Path.Combine(root,"chosen"); await to.UpdateSettingsAsync(to.Snapshot.Settings with { DownloadDirectory=chosen }); await to.DisposeAsync();
     to=new PingEngine(options with { DownloadDirectory=folder },secrets); await to.StartAsync(); Assert(to.Snapshot.Settings.DownloadDirectory==chosen,"Chosen folder replaced"); await to.DisposeAsync();
 });
+await Test("A file that does not fit is refused before it is sent, and can be resumed", async () =>
+{
+    Assert(DownloadFolder.FreeSpace(root) is > 0,"Free space unknown");
+    var small=Path.Combine(root,"small disk"); var large=Path.Combine(root,"large disk"); const long mb=1024*1024; long free=17*mb;
+    await using var from=new PingEngine(new EngineOptions(Path.Combine(root,"full-from"),0,false,"127.0.0.1"),new MemorySecrets());
+    await using var to=new PingEngine(new EngineOptions(Path.Combine(root,"full-to"),0,false,"127.0.0.1",DownloadDirectory:small),new MemorySecrets());
+    to.FreeSpace=folder=>folder==small?free:1000*mb;
+    await from.StartAsync(); await to.StartAsync(); await to.UpdateSettingsAsync(to.Snapshot.Settings with { DeviceName="Phone" }); await from.PairAsync(to.CreateInvitation("127.0.0.1"));
+    var bytes=new byte[3*mb]; Random.Shared.NextBytes(bytes);
+    async Task Send(string name) { using var input=new MemoryStream(bytes); await from.QueueFileAsync([to.DeviceId],name,input); await Wait(()=>from.Snapshot.Messages.Any(m=>m.FileName==name&&m.State==DeliveryState.Paused)); }
+    ChatMessage Sent(string name)=>from.Snapshot.Messages.Single(m=>m.FileName==name); ChatMessage Got(string name)=>to.Snapshot.Messages.Single(m=>m.FileName==name);
+    await Send("big.bin");
+    Assert(Sent("big.bin").Error=="Not enough space on Phone",Sent("big.bin").Error??"no reason"); Assert(Got("big.bin") is { State:DeliveryState.Paused, Error:"Not enough space on this device" },"Receiver not told");
+    Assert(Directory.GetFiles(small).Length==0,"Something was left behind"); await Task.Delay(6000); Assert(Sent("big.bin").State==DeliveryState.Paused,"Tried again by itself");
+    await from.SendTextAsync([to.DeviceId],"still works"); await Wait(()=>to.Snapshot.Messages.Any(m=>m.Text=="still works"));
+    free=100*mb; await from.SetTransferStateAsync(Sent("big.bin").Id,DeliveryState.Pending); await Wait(()=>Sent("big.bin").State==DeliveryState.Delivered);
+    Assert(Got("big.bin") is { State:DeliveryState.Delivered, Error:null } && File.ReadAllBytes(Got("big.bin").LocalPath!).SequenceEqual(bytes),"Resumed file differs");
+    free=mb; await Send("other.bin"); await to.UpdateSettingsAsync(to.Snapshot.Settings with { DownloadDirectory=large }); await from.SetTransferStateAsync(Sent("other.bin").Id,DeliveryState.Pending);
+    await Wait(()=>Got("other.bin").State==DeliveryState.Delivered); Assert(Got("other.bin").LocalPath==Path.Combine(large,"other.bin"),"New folder not used");
+    // Pausing by hand must not show the old reason.
+    await Send2(); async Task Send2() { await to.UpdateSettingsAsync(to.Snapshot.Settings with { DownloadDirectory=small }); await Send("third.bin"); await from.SetTransferStateAsync(Sent("third.bin").Id,DeliveryState.Cancelled); Assert(Sent("third.bin").Error is null,"Old reason kept"); }
+});
 await b.DisposeAsync();
 Directory.CreateDirectory("TestResults");
 await File.WriteAllTextAsync("TestResults/results.json",JsonSerializer.Serialize(results.Select(r=>new {name=r.Name,passed=r.Passed,error=r.Error}),new JsonSerializerOptions { WriteIndented=true }));

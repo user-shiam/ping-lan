@@ -168,6 +168,7 @@
             {
                 <h3>Background</h3><label class="switch-row"><span><strong>Notifications</strong><small>Notify when Ping is in the background</small></span><input type="checkbox" @bind="settingsDraft.DesktopNotifications"/></label>
                 <label class="switch-row"><span><strong>Keep running when closed</strong><small>@DeviceActions.BackgroundDescription</small></span><input type="checkbox" @bind="settingsDraft.RunInBackground"/></label>
+                @if (DeviceActions.AutoStart is { } autoStart) { <label class="switch-row"><span><strong>@autoStart.Title</strong><small>@autoStart.Description</small></span><input type="checkbox" @bind="settingsDraft.StartAutomatically"/></label> }
                 @if (DeviceActions.BackgroundStatus is { } status) { <p class="notice">@status</p> }
             }
             @if (Engine.SupportsAssistants)
@@ -180,7 +181,7 @@
             @if(confirmClear) { <div class="confirmation"><p>Remove delivered and cancelled messages from this device? Downloaded files stay where they are.</p><button class="secondary danger" @onclick="ClearHistory">Clear history</button><button class="secondary" @onclick="() => confirmClear = false">Cancel</button></div> }
             @if(diagnostics is not null) { <pre class="diagnostics">@diagnostics</pre> }
             <button class="primary full" @onclick="SaveSettings">Save changes</button>
-            <p class="about-line">Ping 1.0.5</p></section></div>
+            <p class="about-line">Ping 1.0.6</p></section></div>
     }
     @if (quick)
     {

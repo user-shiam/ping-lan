@@ -29,9 +29,8 @@ What 1.0 does, how it was checked, and what it leaves out.
 ## Not in 1.0
 
 - Physical Android and Mac interoperability, long-running foreground/background behavior and lifecycle recovery tests.
-- Starting with the phone. After a restart, open Ping once on Android.
 - Bluetooth on macOS, between two phones, or between two computers.
-- Windows startup registration and Explorer context menu; macOS global shortcut and Share integration. The new Mac menu-bar implementation still needs a native Mac build and test.
+- Explorer context menu; starting with the Mac; macOS global shortcut and Share integration. The new Mac menu-bar implementation still needs a native Mac build and test.
 - Read receipts, editing sent messages, Markdown rendering and syntax-colored code blocks.
 - Directory transfer, video/PDF previews, file/storage cleanup controls and per-peer quotas.
 - mDNS/DNS-SD, IPv6 discovery and more thorough compatibility negotiation.
@@ -47,6 +46,15 @@ Browser inspection exercised setup, navigation, settings and pairing controls. A
 
 Use the latest `TestResults/results.json` and generated build output as the authoritative local results. Android APK packaging and Windows portable output are provided when their builds complete. No Mac binary can be built or validated from this Windows machine.
 
+## 1.0.6 changes
+
+- Android: the page keeps clear of the status bar, the navigation bar and the keyboard, and the system icons match Ping's light or dark theme. Before, the header sat partly under the status bar, and on some phones the keyboard covered the message box.
+- A file that does not fit is refused before any of it is sent. Both devices say why, and the sender can resume it once there is room.
+- Ping starts by itself: in the tray after signing in to Windows (installed copies only), and in the background after an Android phone restarts and is unlocked, or after Ping is updated. On by default, with a switch in Settings. Not on Mac.
+- 45/45 integration tests, one of them new.
+- Android 16 emulator: a file too large for a nearly full phone, resuming it with identical content, receiving after a restart and after an update without opening Ping, the keyboard, and both themes. Ping stopped responding a few times on the busy emulator, cause not settled; 1.0.5 and 1.0.6 then used similar CPU in the same steps without stalling.
+- Windows: the hidden start, no window appearing, opening it afterwards, and the setup file's install and uninstall with a test name. Not checked: a real sign-in to Windows, a real phone, Android 15 or earlier. The Mac code has not been compiled or run.
+
 ## 1.0.5 changes
 
 - Received files are saved in the normal Downloads folder on Windows, Android and Mac, under their own names. A second file with the same name becomes `name (1)`; nothing already there is replaced. Before, they went into Ping's own folder, which other apps cannot see on Android.
@@ -54,7 +62,7 @@ Use the latest `TestResults/results.json` and generated build output as the auth
 - The chat says where a received file was saved, and on Android the folder button opens Downloads.
 - Android 10 and earlier ask for storage permission. If it is refused, or the folder cannot be written to, files stay in Ping's own folder.
 - Checked with 44/44 integration tests and on an Android 16 emulator: receiving an APK, a photo and two files with the same name, opening a photo, the folder button, and moving older files. Not checked on Android 10 or earlier, or on a real phone. The Mac code has not been compiled or run.
-- Known: in the emulator, Ping's header sat partly under the status bar. It is not new in this version.
+- Known: in the emulator, Ping's header sat partly under the status bar. Fixed in 1.0.6.
 
 ## 1.0.4 changes
 

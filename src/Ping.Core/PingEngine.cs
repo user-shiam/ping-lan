@@ -461,6 +461,10 @@ public sealed class PingEngine : IAsyncDisposable
         throw new IOException("There is no folder to save the file in.");
     }
 
+    /// <summary>Left free on the device, which needs some room of its own to keep working.</summary>
+    private const long SpareSpace = 16 * 1024 * 1024;
+    internal Func<string, long?> FreeSpace = DownloadFolder.FreeSpace;
+
     private async Task ReceiveFileAsync(SslStream tls, ChatMessage offered, DateTimeOffset sentAt, string peerId, CancellationTokenSource timeout)
     {
         ValidateMessageId(offered.Id); ValidateFileName(offered.FileName ?? "");
@@ -475,11 +479,21 @@ public sealed class PingEngine : IAsyncDisposable
                 await Wire.WriteAsync(tls, new Packet { Type = "Complete", Offset = offered.Size }, timeout.Token); return;
             }
             if (existing is not null && (existing.Size != offered.Size || existing.Sha256 != offered.Sha256 || existing.FileName != offered.FileName)) throw new InvalidDataException("Transfer metadata changed.");
-            var filePath = existing?.LocalPath ?? NewDownload(offered.Id);
-            Directory.CreateDirectory(Path.GetDirectoryName(filePath)!);
+            // With nothing collected yet, the folder is chosen again: the user may have picked one with more space.
+            var filePath = existing?.LocalPath is { } begun && File.Exists(begun + ".ping-part") ? begun : NewDownload(offered.Id);
             var partial = filePath + ".ping-part";
             var message = existing ?? new ChatMessage { Id = offered.Id, PeerId = peerId, Kind = MessageKind.File, FileName = offered.FileName, LocalPath = filePath, Text = offered.FileName!, Size = offered.Size, Sha256 = offered.Sha256, Created = sentAt, State = DeliveryState.Sending, Unread = true };
-            await MutateAsync(s => { if (!s.Peers.Any(p => p.Id == peerId)) throw new AuthenticationException(); if (existing is null) s.Messages.Add(message); else s.Messages.Single(m => m.Id == message.Id && m.PeerId == peerId).State = DeliveryState.Sending; });
+            await MutateAsync(s => { if (!s.Peers.Any(p => p.Id == peerId)) throw new AuthenticationException(); if (existing is null) s.Messages.Add(message); else { var m = s.Messages.Single(m => m.Id == message.Id && m.PeerId == peerId && !m.Outgoing); m.State = DeliveryState.Sending; m.LocalPath = filePath; m.Error = null; } });
+            var have = new FileInfo(partial).Length;
+            var missing = offered.Size - (have > offered.Size ? 0 : have);
+            if (missing > 0 && FreeSpace(Path.GetDirectoryName(filePath)!) is { } free && free < missing + SpareSpace)
+            {
+                if (have == 0) File.Delete(partial);
+                await MutateAsync(s => { if (s.Messages.FirstOrDefault(m => m.Id == message.Id && m.PeerId == peerId && !m.Outgoing) is { } m) { m.State = DeliveryState.Paused; m.Error = "Not enough space on this device"; } });
+                // Earlier versions do not know this answer. They keep the file and try again later.
+                await Wire.WriteAsync(tls, new Packet { Type = "Full" }, timeout.Token);
+                return;
+            }
             long offset;
             await using (var file = new FileStream(partial, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None, 65536, true))
             {
@@ -641,6 +655,13 @@ public sealed class PingEngine : IAsyncDisposable
             var wireMessage = message with { LocalPath = null, Error = null, PeerId = "", Pinned = false };
             await Wire.WriteAsync(tls, new Packet { Type = message.Kind == MessageKind.File ? "File" : "Text", Message = wireMessage, Clock = DateTimeOffset.UtcNow }, cancel.Token);
             var response = await Wire.ReadAsync(tls, cancel.Token);
+            if (message.Kind == MessageKind.File && response.Type == "Full")
+            {
+                // Trying again by itself would only fail again, so it waits for the user to make room and resume.
+                await MutateAsync(s => { if (s.Messages.FirstOrDefault(x => x.Id == message.Id && x.Outgoing) is { State: DeliveryState.Sending } m) { m.State = DeliveryState.Paused; m.Error = $"Not enough space on {peer.Name}"; } });
+                online[peer.Id] = DateTimeOffset.UtcNow;
+                return true;
+            }
             if (message.Kind == MessageKind.File && response.Type != "Complete")
             {
                 if (response.Type != "Ready" || response.Offset < 0 || response.Offset > message.Size) throw new InvalidDataException("Invalid resume offset.");

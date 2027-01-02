@@ -43,7 +43,9 @@ Close another Ping instance before starting a new one on the same peer port. To 
 3. Copy that invitation to the second device using a trusted channel, then select **Use an invitation** and paste it. It expires in five minutes and can be used once. The QR code contains the same invitation, and Ping on Android can scan it.
 4. Choose the paired device to send text, code, images or files. **Everyone** sends a separate copy to each paired device.
 
-Offline messages stay in the local queue. File transfers can pause and resume; received bytes are verified before completion. Files are never launched automatically. Revoking a device stops future connections and cancels its pending outgoing messages.
+An installed Ping starts by itself: in the tray after you sign in to Windows, and in the background after an Android phone restarts and is unlocked. Turn it off in Settings. The Mac version does not do this yet.
+
+Offline messages stay in the local queue. File transfers can pause and resume; received bytes are verified before completion. A file that does not fit on the other device is not sent; make room there, then resume it. Files are never launched automatically. Revoking a device stops future connections and cancels its pending outgoing messages.
 
 On Android, select files or text in any app, then tap **Share → Ping** and choose the device.
 

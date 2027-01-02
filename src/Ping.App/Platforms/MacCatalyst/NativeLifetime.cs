@@ -31,6 +31,7 @@ public sealed class NativeLifetime
 
     public event Action? QuickPingRequested;
     public bool Supported => true;
+    public (string Title, string Description)? AutoStart => null;
     public bool CanQuit => true;
     public string Description => "Keep receiving with the window closed; reopen from the menu bar or Dock";
     public string? Status => trayError ?? (blocked ? "macOS is blocking Ping’s notifications. Allow them in System Settings, under Notifications." : null);

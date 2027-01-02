@@ -17,6 +17,7 @@ public sealed class NativeActions(NativeLifetime lifetime) : IDeviceActions
     public bool CanScanQr => OperatingSystem.IsAndroid() || OperatingSystem.IsMacCatalyst();
     public bool SupportsBackground => lifetime.Supported;
     public bool CanQuit => lifetime.CanQuit;
+    public (string Title, string Description)? AutoStart => lifetime.AutoStart;
     public string BackgroundDescription => lifetime.Description;
     public string? BackgroundStatus => lifetime.Status;
     public event Action? QuickPingRequested { add => lifetime.QuickPingRequested += value; remove => lifetime.QuickPingRequested -= value; }

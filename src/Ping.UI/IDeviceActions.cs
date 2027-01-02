@@ -9,6 +9,8 @@ public interface IDeviceActions
     bool CanScanQr => false;
     bool SupportsBackground => false;
     bool CanQuit => false;
+    /// <summary>What starting by itself means on this device. Null when Ping cannot do that here.</summary>
+    (string Title, string Description)? AutoStart => null;
     string BackgroundDescription => "";
     string? BackgroundStatus => null;
     event Action? QuickPingRequested { add { } remove { } }

@@ -22,19 +22,28 @@ public sealed class NativeLifetime(PingEngine engine, IServiceProvider services)
     private IDisposable? hotKey;
     private string? notifiedChat;
     private bool quitting, focused = true, toldAboutTray, quickPending;
+    /// <summary>Windows started Ping at sign-in, so it goes straight to the tray.</summary>
+    private bool startHidden = Platforms.Windows.Startup.InBackground;
 
     public bool Supported => true;
     public bool CanQuit => true;
+    public (string Title, string Description)? AutoStart => Platforms.Windows.Startup.Available ? ("Start with Windows", "Ping waits in the system tray after you sign in") : null;
     public string Description => "Closing the window tucks Ping into the system tray";
 
     public void Attach(Window window)
     {
-        window.Activated += (_, _) => focused = true;
+        window.Activated += (_, _) => focused = !startHidden;
         window.Deactivated += (_, _) => focused = false;
         window.HandlerChanged += async (_, _) =>
         {
             if (native is not null || window.Handler?.PlatformView is not Microsoft.UI.Xaml.Window view) return;
             native = view;
+            if (startHidden)
+            {
+                // MAUI always shows the first window. Cloaked, it can load without appearing on screen.
+                focused = false;
+                Platforms.Windows.Startup.Cloak(Handle, true);
+            }
             native.AppWindow.Closing += (_, e) =>
             {
                 // Without a tray icon there would be no way back, so closing must really close.
@@ -48,7 +57,23 @@ public sealed class NativeLifetime(PingEngine engine, IServiceProvider services)
             engine.Changed += OnChanged;
             await CreateTrayAsync();
             RegisterHotKey();
+            if (startHidden) await HideAtStartAsync();
         };
+    }
+
+    private nint Handle => WinRT.Interop.WindowNative.GetWindowHandle(native!);
+
+    private async Task HideAtStartAsync()
+    {
+        try
+        {
+            // The page normally starts receiving. Hidden, it may not have loaded.
+            await engine.StartAsync();
+            if (!startHidden) return;
+            if (tray is not null) { native!.AppWindow.Hide(); return; }
+        }
+        catch (Exception) { } // The window shows the reason.
+        if (startHidden) Show();
     }
 
     private async Task CreateTrayAsync()
@@ -105,7 +130,9 @@ public sealed class NativeLifetime(PingEngine engine, IServiceProvider services)
 
     private void OnChanged()
     {
-        var unread = engine.Snapshot.Messages.Count(m => m.Unread);
+        var state = engine.Snapshot;
+        if (engine.DeviceId.Length > 0 && state.Settings.Onboarded) Platforms.Windows.Startup.Set(state.Settings.StartAutomatically);
+        var unread = state.Messages.Count(m => m.Unread);
         MainThread.BeginInvokeOnMainThread(() =>
         {
             if (tray is null) return;
@@ -126,10 +153,11 @@ public sealed class NativeLifetime(PingEngine engine, IServiceProvider services)
     public void Show()
     {
         if (native is null) return;
+        if (startHidden) { startHidden = false; Platforms.Windows.Startup.Cloak(Handle, false); }
         native.AppWindow.Show();
         if (native.AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter { State: Microsoft.UI.Windowing.OverlappedPresenterState.Minimized } presenter) presenter.Restore();
         native.Activate();
-        Platforms.Windows.NotificationClicks.BringToFront(WinRT.Interop.WindowNative.GetWindowHandle(native));
+        Platforms.Windows.NotificationClicks.BringToFront(Handle);
         focused = true;
     }
 
@@ -173,6 +201,7 @@ public sealed class NativeLifetime
     public string? Status => null;
     public bool Supported => false;
     public bool CanQuit => false;
+    public (string Title, string Description)? AutoStart => null;
     public string Description => "";
     public void Attach(Window window) { }
     public bool TakePendingQuickPing() => false;

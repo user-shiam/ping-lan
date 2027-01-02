@@ -11,12 +11,12 @@ internal static class SingleInstance
     private static Mutex? owner;
     private static EventWaitHandle? reveal;
 
-    public static bool Claim(string dataDirectory)
+    public static bool Claim(string dataDirectory, bool show)
     {
         var name = "Ping-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(dataDirectory.ToUpperInvariant())))[..16];
         reveal = new EventWaitHandle(false, EventResetMode.AutoReset, name + "-reveal");
         owner = new Mutex(true, name, out var first);
-        if (!first) reveal.Set();
+        if (!first && show) reveal.Set();
         return first;
     }
 

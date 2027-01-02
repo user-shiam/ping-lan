@@ -40,6 +40,7 @@ public sealed class NativeLifetime
     public event Action? QuickPingRequested { add { } remove { } }
     public bool Supported => true;
     public bool CanQuit => false;
+    public (string Title, string Description)? AutoStart => ("Start with the phone", "Receive again after a restart, once you unlock the phone. Needs “Keep running when closed”");
     public string Description => "Keep receiving after you close Ping. Android shows a small notification while it’s on";
     public string? Status => serviceError ?? (NotificationManagerCompat.From(Context)?.AreNotificationsEnabled() == false ? "Android is blocking Ping’s notifications. Allow them in Android’s settings for Ping." : null);
     public void Attach(Window window) { }
@@ -82,6 +83,8 @@ public sealed class NativeLifetime
         if (engine.DeviceId.Length == 0) return;
         var state = engine.Snapshot;
         var wanted = state.Settings.RunInBackground && state.Peers.Count > 0;
+        StartReceiver.Enable(wanted && state.Settings.StartAutomatically);
+        MainThread.BeginInvokeOnMainThread(() => (Platform.CurrentActivity as MainActivity)?.MatchTheme(state.Settings.Theme));
         if (!wanted) { Interlocked.Exchange(ref serviceRequested, 0); if (ListenService.IsRunning) Context.StopService(new Intent(Context, typeof(ListenService))); return; }
         if (!MainActivity.IsVisible) return;
         if (!ListenService.IsRunning) ShowRunning();
@@ -128,6 +131,30 @@ public sealed class NativeLifetime
         open.AddFlags(ActivityFlags.NewTask);
         return new NotificationCompat.Builder(Context, channel).SetSmallIcon(Resource.Drawable.ic_notification)!.SetColor(0x1F9D74)!
             .SetContentIntent(PendingIntent.GetActivity(Context, request, open, PendingIntentFlags.Immutable | PendingIntentFlags.UpdateCurrent))!;
+    }
+}
+
+/// <summary>Starts receiving again after the phone restarts or Ping is updated. Off until there is something to receive from.</summary>
+[BroadcastReceiver(Enabled = false, Exported = false)]
+[IntentFilter([Intent.ActionBootCompleted, Intent.ActionMyPackageReplaced])]
+public sealed class StartReceiver : BroadcastReceiver
+{
+    private static bool? current;
+
+    /// <summary>Android remembers this, so a phone where it is off never starts Ping only to stop it again.</summary>
+    public static void Enable(bool on)
+    {
+        if (current == on) return;
+        current = on;
+        var me = new ComponentName(AndroidApp.Context, Java.Lang.Class.FromType(typeof(StartReceiver)));
+        AndroidApp.Context.PackageManager?.SetComponentEnabledSetting(me, on ? ComponentEnabledState.Enabled : ComponentEnabledState.Disabled, ComponentEnableOption.DontKillApp);
+    }
+
+    public override void OnReceive(Context? context, Intent? intent)
+    {
+        if (context is null || intent?.Action is not (Intent.ActionBootCompleted or Intent.ActionMyPackageReplaced)) return;
+        try { ContextCompat.StartForegroundService(context, new Intent(context, typeof(ListenService))); }
+        catch (Java.Lang.RuntimeException) { } // Some phones forbid it. Opening Ping starts it as before.
     }
 }
 

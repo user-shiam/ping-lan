@@ -4,6 +4,7 @@ using Android.Content.PM;
 using Android.OS;
 using Android.Provider;
 using AndroidX.Core.Content;
+using AndroidX.Core.View;
 using Ping.UI;
 
 namespace Ping.App;
@@ -22,6 +23,11 @@ public class MainActivity : MauiAppCompatActivity
     protected override void OnCreate(Bundle? savedInstanceState)
     {
         base.OnCreate(savedInstanceState);
+        if (Root is { } root)
+        {
+            ViewCompat.SetOnApplyWindowInsetsListener(root, new KeepClear());
+            MatchTheme("starting"); // The page is dark until the settings are loaded.
+        }
         // Android 17 blocks every connection to nearby devices, in both directions, until this is allowed.
         if (OperatingSystem.IsAndroidVersionAtLeast(37) && CheckSelfPermission(LocalNetwork) != Permission.Granted) RequestPermissions([LocalNetwork], 1);
         // Until Android 10, saving into Downloads needs the user's permission. Without it files stay inside Ping.
@@ -32,6 +38,29 @@ public class MainActivity : MauiAppCompatActivity
 
     protected override void OnStart() { base.OnStart(); IsVisible = true; Lifetime?.Seen(true); }
     protected override void OnStop() { IsVisible = false; Lifetime?.Seen(false); base.OnStop(); }
+
+    private Android.Views.View? Root => FindViewById(Android.Resource.Id.Content);
+
+    /// <summary>Android draws apps under the status bar, the navigation bar and the keyboard. This keeps the whole page clear of all three.</summary>
+    private sealed class KeepClear : Java.Lang.Object, IOnApplyWindowInsetsListener
+    {
+        public WindowInsetsCompat? OnApplyWindowInsets(Android.Views.View? view, WindowInsetsCompat? insets)
+        {
+            if (insets?.GetInsets(WindowInsetsCompat.Type.SystemBars() | WindowInsetsCompat.Type.DisplayCutout() | WindowInsetsCompat.Type.Ime()) is { } covered) view?.SetPadding(covered.Left, covered.Top, covered.Right, covered.Bottom);
+            return WindowInsetsCompat.Consumed;
+        }
+    }
+
+    private bool? light;
+    /// <summary>Gives the strips beside the page Ping's own colour, and system icons that can be read on it.</summary>
+    public void MatchTheme(string theme)
+    {
+        var wanted = theme == "light" || theme == "system" && (Resources?.Configuration?.UiMode & Android.Content.Res.UiMode.NightMask) != Android.Content.Res.UiMode.NightYes;
+        if (light == wanted || Window is null) return;
+        light = wanted;
+        Root?.SetBackgroundColor(Android.Graphics.Color.ParseColor(wanted ? "#f6f7f7" : "#191c1d"));
+        if (WindowCompat.GetInsetsController(Window, Window.DecorView) is { } bars) bars.AppearanceLightStatusBars = bars.AppearanceLightNavigationBars = wanted;
+    }
 
     public override void OnRequestPermissionsResult(int requestCode, string[] permissions, Permission[] grantResults)
     {

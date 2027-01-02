@@ -10,7 +10,7 @@ Each operation opens a mutually authenticated TLS connection. Control frames are
 | `Hello` | Verify trusted identity, reply `Ack`; used for reachability. Both sides may include a Bluetooth address, and the caller its port |
 | `Collect` | Fallback only. The answering side sends each waiting `Text` or `File` on this connection, as if it had dialled, then `Ack` |
 | `Text` | Validate ID and kind, persist content and duplicate-delivery receipt, then reply `Ack` |
-| `File` | Validate metadata and trusted sender; reply `Ready` with persisted partial offset, or `Complete` for an already received ID |
+| `File` | Validate metadata and trusted sender; reply `Ready` with persisted partial offset, `Complete` for an already received ID, or `Full` when it does not fit on the device (since 1.0.6; the sender pauses, and earlier versions retry later) |
 
 After `Ready`, exactly `Size - Offset` raw binary bytes follow. The receiver writes to its partial file, verifies SHA-256, moves it into the final destination and persists completion before sending `Ack`. Interrupted streams retain their partial files. Retrying the same message ID resumes from the receiver's offset. File bodies do not share the control-frame size limit.
 

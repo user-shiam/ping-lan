@@ -23,6 +23,22 @@ public static partial class DownloadFolder
     [DllImport("shell32.dll", ExactSpelling = true)]
     private static extern int SHGetKnownFolderPath(in Guid folder, uint flags, nint token, out nint path);
 
+    /// <summary>How many bytes this user can still save in the folder. Null when the system cannot tell.</summary>
+    internal static long? FreeSpace(string folder)
+    {
+        try
+        {
+            // Windows is asked about the folder itself, because it can be a network share or another drive mounted as a folder.
+            if (OperatingSystem.IsWindows()) return GetDiskFreeSpaceEx(Path.TrimEndingDirectorySeparator(folder) + Path.DirectorySeparatorChar, out var free, 0, 0) ? (long)Math.Min(free, long.MaxValue) : null;
+            return new DriveInfo(folder).AvailableFreeSpace;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { return null; }
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "GetDiskFreeSpaceExW", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetDiskFreeSpaceEx(string folder, out ulong free, nint total, nint totalFree);
+
     /// <summary>
     /// Moves a finished file into the folder under its own name, or "name (1)" when that is taken. The name is reserved first,
     /// so a file that is already there can never be replaced.

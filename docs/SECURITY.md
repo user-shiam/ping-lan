@@ -30,6 +30,8 @@ Ping's own window asks the user to approve every message and file, showing the f
 
 Incoming file names reject path separators, drive syntax, control characters, reserved Windows names and trailing dots/spaces. A finished file goes into the user's Downloads folder under its own name. The name is reserved before the file is moved there, and a number is added when it is taken, so a transfer never replaces an existing file. Other apps that can read Downloads can read received files. Each transfer has a per-message receive lock. Resume metadata must match the initial offer. A SHA-256 checksum is checked before completion; a mismatched partial file is discarded. Ping never executes a received attachment automatically.
 
+A file is refused before any of it is sent when it would leave less than 16 MB free. This is not a quota: a paired device can still fill the rest.
+
 All paired devices may send files without per-transfer approval. Pair only devices you control. Disk quotas, malicious-file scanning and per-peer transfer rate limits remain future work.
 
 ## Localhost UI

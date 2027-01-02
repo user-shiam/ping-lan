@@ -22,7 +22,7 @@ public partial class App : MauiWinUIApplication
 			Task.Run(() => Core.AssistantHelper.RunAsync(MauiProgram.DataDirectory, Console.OpenStandardInput(), Console.OpenStandardOutput())).GetAwaiter().GetResult();
 			Environment.Exit(0);
 		}
-		if (!Platforms.Windows.SingleInstance.Claim(MauiProgram.DataDirectory)) Environment.Exit(0);
+		if (!Platforms.Windows.SingleInstance.Claim(MauiProgram.DataDirectory, !Platforms.Windows.Startup.InBackground)) Environment.Exit(0);
 		this.InitializeComponent();
 	}
 

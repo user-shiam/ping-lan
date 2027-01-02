@@ -149,6 +149,8 @@ internal static class Setup
             Delete(Target + ".old"); Delete(Target + ".new");
             File.Delete(Shortcut);
             Registry.CurrentUser.DeleteSubKeyTree(Key, false);
+            // Ping adds this itself, for starting with Windows.
+            using (var run = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true)) if (run != null) run.DeleteValue(Name, false);
             if (!quiet) MessageBox.Show(Name + " was removed. Your chats and received files are still on this PC.", Name, MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         finally

@@ -29,7 +29,7 @@
 
 /* ---------- Base ---------- */
 *, *::before, *::after { box-sizing: border-box; }
-body { margin: 0; background: #141617; }
+body { margin: 0; background: #141617; color: #a7b0b1; }
 .ping-app { display: flex; height: 100dvh; min-height: 420px; overflow: hidden; background: var(--bg); color: var(--text); font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif; }
 h1, h2, h3, p, dl, dd, ol { margin: 0; }
 h1 { font-size: 15px; font-weight: 600; line-height: 1.35; }
